@@ -60,7 +60,7 @@ jobs:
           fi
         id: download
 
-      - name: Run incremental daily scrape & sync
+      - name: Run incremental daily scrape & sync (svgviewer.dev)
         id: sync
         run: |
           ARGS="--work-dir release_work --out-dir release_artifacts --repo ${{ github.repository }} --tag latest --max-pages ${{ inputs.max_pages || '40' }} --github-output $GITHUB_OUTPUT"
@@ -72,8 +72,17 @@ jobs:
           fi
           python release_tools.py sync $ARGS
 
+      - name: Run incremental daily sync (allsvgicons.com categories & packs)
+        id: sync_allsvg
+        run: |
+          ARGS="--work-dir release_work --out-dir release_artifacts --repo ${{ github.repository }} --tag latest --max-new-icons 3000 --github-output $GITHUB_OUTPUT"
+          if [ "${{ steps.download.outputs.has_existing }}" = "true" ] && [ ! -f release_work/icons-library.db ]; then
+            ARGS="$ARGS --input-gz release_work/icons-library.db.gz"
+          fi
+          python release_tools.py sync-allsvgicons $ARGS
+
       - name: Build Cloudflare Workers edge index
-        if: steps.sync.outputs.has_changes == 'true'
+        if: steps.sync.outputs.has_changes == 'true' || steps.sync_allsvg.outputs.has_changes == 'true'
         run: |
           python build_cf_index.py \
             --search-db-gz release_artifacts/search-index.db.gz \
@@ -82,6 +91,7 @@ jobs:
             --tag latest
 
       - name: Publish updated GitHub Release (rolling 'latest')
+        if: steps.sync.outputs.has_changes == 'true' || steps.sync_allsvg.outputs.has_changes == 'true'
         if: steps.sync.outputs.has_changes == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

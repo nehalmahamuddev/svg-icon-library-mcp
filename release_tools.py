@@ -785,6 +785,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_edge.add_argument("--tag", type=str, default="latest")
     p_edge.add_argument("--gzip-level", type=int, default=6)
 
+    p_asvg = sub.add_parser("sync-allsvgicons", help="Incrementally sync allsvgicons.com packs into release DB")
+    p_asvg.add_argument("--input-gz", type=Path, default=None)
+    p_asvg.add_argument("--work-dir", type=Path, default=Path("release_work"))
+    p_asvg.add_argument("--out-dir", type=Path, default=Path("release_artifacts"))
+    p_asvg.add_argument("--repo", type=str, required=True)
+    p_asvg.add_argument("--tag", type=str, default="latest")
+    p_asvg.add_argument("--max-new-icons", type=int, default=3000)
+    p_asvg.add_argument("--concurrency", type=int, default=20)
+    p_asvg.add_argument("--force-repack", action="store_true")
+    p_asvg.add_argument("--gzip-level", type=int, default=6)
+    p_asvg.add_argument("--github-output", type=str, default=None)
+
     return p
 
 
@@ -817,6 +829,173 @@ def cmd_edge(args: argparse.Namespace) -> int:
     return 0
 
 
+async def cmd_sync_allsvgicons(args: argparse.Namespace) -> int:
+    import aiohttp
+    from scrape_allsvgicons import (
+        ALLSVG_BASE,
+        ALLSVG_CDN,
+        COLLECTION_ID_BASE,
+        ICON_ID_BASE,
+        _fetch_text,
+        discover_site_architecture,
+        parse_pack_metadata,
+    )
+    from scraper.config import DEFAULT_HEADERS
+
+    work_dir: Path = args.work_dir.resolve()
+    work_dir.mkdir(parents=True, exist_ok=True)
+    db_path = work_dir / "icons-library.db"
+
+    if not db_path.exists() and args.input_gz:
+        in_gz = Path(args.input_gz).resolve()
+        if in_gz.exists():
+            print(f"[ALLSVG-SYNC] Decompressing {in_gz.name} -> {db_path.name}...", flush=True)
+            decompress_gz_to_db(in_gz, db_path)
+
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    conn.executescript(RELEASE_SCHEMA_SQL)
+
+    existing_cols = {
+        str(r["slug"]): int(r["collection_id"])
+        for r in conn.execute(
+            "SELECT collection_id, slug FROM collections WHERE collection_id >= ?",
+            (COLLECTION_ID_BASE,),
+        ).fetchall()
+        if r["slug"]
+    }
+    max_cid = max([COLLECTION_ID_BASE - 1, *existing_cols.values()])
+    max_id_row = conn.execute(
+        "SELECT COALESCE(MAX(id), ?) FROM icons WHERE id >= ?",
+        (ICON_ID_BASE - 1, ICON_ID_BASE),
+    ).fetchone()
+    next_icon_id = int(max_id_row[0]) + 1
+
+    new_added = 0
+    async with aiohttp.ClientSession(headers=DEFAULT_HEADERS) as session:
+        cats, pack_to_cats, all_packs = await discover_site_architecture(session)
+        print(f"[ALLSVG-SYNC] Discovered {len(cats)} categories & {len(all_packs)} packs.", flush=True)
+
+        for pack_slug in all_packs:
+            if new_added >= args.max_new_icons:
+                break
+
+            if pack_slug not in existing_cols:
+                max_cid += 1
+                existing_cols[pack_slug] = max_cid
+                conn.execute(
+                    "INSERT OR IGNORE INTO collections(collection_id, slug, name, icon_count) VALUES(?, ?, ?, 0)",
+                    (max_cid, pack_slug, slug_to_title(pack_slug)),
+                )
+                conn.commit()
+            cid = existing_cols[pack_slug]
+
+            st, pack_html = await _fetch_text(session, f"{ALLSVG_BASE}/pack/{pack_slug}/")
+            if st != 200:
+                continue
+            meta = parse_pack_metadata(pack_slug, pack_html)
+            conn.execute("UPDATE collections SET name = ? WHERE collection_id = ?", (meta["name"], cid))
+
+            existing_slugs = {
+                str(r[0])
+                for r in conn.execute("SELECT slug FROM icons WHERE collection_id = ?", (cid,)).fetchall()
+            }
+            site_cats = pack_to_cats.get(pack_slug, [])
+            todo = [
+                (sc, nm)
+                for sc, names in meta["icons_by_subcat"].items()
+                for nm in names
+                if nm not in existing_slugs
+            ]
+            if not todo:
+                continue
+
+            remaining_budget = max(0, args.max_new_icons - new_added)
+            todo = todo[:remaining_budget]
+            sem = asyncio.Semaphore(args.concurrency)
+            rows_to_insert: list[tuple[Any, ...]] = []
+
+            async def _fetch_one(subcat: str, icon_name: str) -> None:
+                nonlocal next_icon_id
+                async with sem:
+                    url = f"{ALLSVG_CDN}/{pack_slug}/{icon_name}.svg"
+                    try:
+                        s_st, svg_text = await _fetch_text(session, url, retries=3)
+                        if s_st != 200 or not svg_text.strip():
+                            return
+                        metrics = analyze_svg(svg_text)
+                        if not metrics.is_valid:
+                            return
+                        iid = next_icon_id
+                        next_icon_id += 1
+                        tags_list = list(
+                            dict.fromkeys([*site_cats] + ([subcat] if subcat and subcat != "uncategorized" else []))
+                        )
+                        raw_bytes = svg_text.encode("utf-8")
+                        svg_gz = zlib.compress(raw_bytes, level=6)
+                        rows_to_insert.append(
+                            (
+                                iid,
+                                slug_to_title(icon_name) or f"Icon {iid}",
+                                icon_name,
+                                meta["author"],
+                                meta["license"],
+                                cid,
+                                pack_slug,
+                                meta["name"],
+                                json.dumps(tags_list, ensure_ascii=False),
+                                metrics.view_box,
+                                metrics.width,
+                                metrics.height,
+                                metrics.element_count,
+                                json.dumps(metrics.colors),
+                                metrics.color_count,
+                                1 if metrics.is_multicolor else 0,
+                                metrics.style,
+                                len(raw_bytes),
+                                url,
+                                sqlite3.Binary(svg_gz),
+                            )
+                        )
+                    except Exception:
+                        pass
+
+            await asyncio.gather(*[_fetch_one(sc, nm) for sc, nm in todo])
+            if rows_to_insert:
+                conn.executemany(
+                    """
+                    INSERT OR IGNORE INTO icons(
+                        id, title, slug, author, license,
+                        collection_id, collection_slug, collection_name,
+                        tags, view_box, width, height, element_count,
+                        colors, color_count, is_multicolor, style,
+                        byte_size, source_url, svg_gz
+                    )
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    rows_to_insert,
+                )
+                conn.commit()
+                new_added += len(rows_to_insert)
+                print(f"[ALLSVG-SYNC] {pack_slug}: +{len(rows_to_insert)} new icons", flush=True)
+
+    print(f"[ALLSVG-SYNC] Total new allsvgicons added: +{new_added}", flush=True)
+    if args.github_output:
+        with Path(args.github_output).open("a", encoding="utf-8") as gh_out:
+            gh_out.write(f"allsvg_new_icons={new_added}\n")
+            if new_added > 0 or args.force_repack:
+                gh_out.write("has_changes=true\n")
+
+    if new_added == 0 and not args.force_repack:
+        conn.close()
+        return 0
+
+    stats = finalize_release_db(conn, args.repo, args.tag, new_icons_added=new_added)
+    conn.close()
+    write_release_artifacts(db_path, args.out_dir.resolve(), stats, gz_level=args.gzip_level)
+    return 0
+
+
 def main() -> int:
     args = build_parser().parse_args()
     if args.command == "pack":
@@ -825,6 +1004,8 @@ def main() -> int:
         return asyncio.run(cmd_sync(args))
     if args.command == "edge":
         return cmd_edge(args)
+    if args.command == "sync-allsvgicons":
+        return asyncio.run(cmd_sync_allsvgicons(args))
     return 1
 
 

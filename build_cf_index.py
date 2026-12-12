@@ -114,7 +114,7 @@ def build_cloudflare_index(
         """
         SELECT
             id, title, slug, author, license,
-            collection_id, style, view_box, color_count,
+            collection_id, tags, style, view_box, color_count,
             byte_size, svg_offset, svg_len
         FROM icons
         ORDER BY id DESC
@@ -138,6 +138,7 @@ def build_cloudflare_index(
             author = r["author"] or ""
             lic = r["license"] or ""
             cid = int(r["collection_id"]) if r["collection_id"] is not None else 0
+            tags_raw = r["tags"] or "[]"
             style = r["style"] or "unknown"
             vb = r["view_box"] or ""
             cc = int(r["color_count"] or 0)
@@ -154,7 +155,7 @@ def build_cloudflare_index(
             if cid:
                 col_icons[cid].append(iid)
 
-            # Index tokens: prioritize title tokens, then slug/collection/author tokens
+            # Index tokens: prioritize title tokens, then slug/collection/tags/author tokens
             t_seen: set[str] = set()
             for tok in tokenize(title):
                 if tok not in t_seen:
@@ -164,7 +165,7 @@ def build_cloudflare_index(
                         lst.append(iid)
 
             col_slug, col_name = col_name_map.get(cid, ("", "")) if cid else ("", "")
-            extra_text = f"{slug} {col_name} {author}"
+            extra_text = f"{slug} {col_name} {tags_raw} {author}"
             for tok in tokenize(extra_text):
                 if tok not in t_seen:
                     t_seen.add(tok)

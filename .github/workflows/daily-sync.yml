@@ -72,6 +72,15 @@ jobs:
           fi
           python release_tools.py sync $ARGS
 
+      - name: Build Cloudflare Workers edge index
+        if: steps.sync.outputs.has_changes == 'true'
+        run: |
+          python build_cf_index.py \
+            --search-db-gz release_artifacts/search-index.db.gz \
+            --out-dir release_artifacts \
+            --repo ${{ github.repository }} \
+            --tag latest
+
       - name: Publish updated GitHub Release (rolling 'latest')
         if: steps.sync.outputs.has_changes == 'true'
         env:
@@ -84,6 +93,8 @@ jobs:
               release_artifacts/icons-library.db.gz \
               release_artifacts/search-index.db.gz \
               release_artifacts/svgs.bin \
+              release_artifacts/cf-index.bin \
+              release_artifacts/cf-dir.json \
               release_artifacts/release-manifest.json \
               --clobber
             gh release edit latest \
@@ -95,6 +106,8 @@ jobs:
               release_artifacts/icons-library.db.gz \
               release_artifacts/search-index.db.gz \
               release_artifacts/svgs.bin \
+              release_artifacts/cf-index.bin \
+              release_artifacts/cf-dir.json \
               release_artifacts/release-manifest.json \
               --title "$TITLE" \
               --notes-file release_artifacts/release-notes.md \

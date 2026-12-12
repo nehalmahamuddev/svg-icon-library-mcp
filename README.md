@@ -1,60 +1,46 @@
----
-title: SVG Icon Library Studio & MCP
-emoji: 🎨
-colorFrom: yellow
-colorTo: red
-sdk: docker
-app_port: 7860
-pinned: false
----
+# SVG Icon Library + Cloudflare Workers Remote MCP + Studio
 
-# SVG Icon Library + Remote HTTPS MCP + Local Studio
+A **100% free, zero-credit-card, zero-cold-start** icon library with **532,494+ SVG icons** across **6,983+ collections**, deployed live on **Cloudflare Workers** + **GitHub Releases**:
 
-A **100% free, zero-credit-card** icon library with **532,494+ SVG icons** across **6,983+ collections**, powered by **GitHub Releases + GitHub Actions + Hugging Face Spaces**:
+### Live Production Endpoints (Cloudflare Workers)
+- **Remote Streamable HTTP MCP URL (Muse / Claude / Antigravity / Cursor):**
+  `https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/mcp`
+- **Live SVGViewer Studio Web App:**
+  `https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/s/626871/order-in-progress`
+- **Health Check:**
+  `https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/health`
 
-1. **Remote HTTPS MCP Server (`/mcp` & `/sse`)** — Connect cloud AI agents (**Muse**, Claude, Antigravity, Cursor, Windsurf) using a clean **HTTPS URL** with zero local code execution risk!
-2. **Zero-Dependency Local Stdio MCP (`mcp_server.py`)** — Pure Python stdlib stdio MCP server that auto-downloads & caches `icons-library.db.gz` from GitHub Releases for `<2 ms` offline search.
-3. **Automated Daily Sync (`.github/workflows/daily-sync.yml`)** — Incrementally scrapes new icons daily (`03:00 UTC`) and updates the rolling `latest` GitHub Release automatically.
-4. **Live SVGViewer Studio UI (`/`)** — Full 3-pane visual icon browser, CodeMirror 6 editor with inline color pickers, SVGO optimizer, prettifier, Rotate/Flip/Crop/Stroke/Dimensions tools, React & React Native JSX export, PNG/JPEG/WebP/ICO + Favicon ZIP export, and Data URI generator.
+### Architecture
+- **Cloudflare Workers (`cloudflare/worker.js`):** 100,000 requests/day FREE, global edge cache, serves BOTH the live React SVGViewer Studio UI (`/`) and the Streamable HTTP MCP (`/mcp`) using native Web `DecompressionStream("deflate")` and HTTP 206 Partial Content Range requests.
+- **GitHub Releases (`latest`):** Hosts `cf-index.bin` (`17.4 MB`, 1,308 tiny zlib shards), `cf-dir.json` (`33 KB`), `svgs.bin` (`587.5 MB` HTTP Range SVG blob), and `icons-library.db.gz` (for offline local stdio MCP).
+- **GitHub Actions Daily Sync (`.github/workflows/daily-sync.yml`):** Automatically scrapes new icons daily at `03:00 UTC` and updates all release assets.
 
 ---
 
-## 1. Deploy Free Remote HTTPS MCP on Hugging Face Spaces (No Credit Card!)
-
-Hugging Face Spaces provides **2 vCPU, 16 GB RAM, 50 GB disk** completely free for Docker Spaces:
-
-1. Create a free account at [huggingface.co](https://huggingface.co) and click **New Space**.
-2. Choose **Space name** (e.g., `svg-icon-library-mcp`), select **Docker -> Blank**, visibility **Public**, hardware **CPU basic (Free)**.
-3. Push this GitHub repo to your new Hugging Face Space (or add `HF_TOKEN` secret + `HF_SPACE_REPO` variable in GitHub repo settings to auto-sync on every push):
-   ```bash
-   git push --force https://<HF_USERNAME>:<HF_TOKEN>@huggingface.co/spaces/<HF_USERNAME>/svg-icon-library-mcp main:main
-   ```
-4. Once built (~2 minutes), your live endpoints are:
-   - **Streamable HTTP MCP URL (for Muse / Claude / Cursor / Antigravity):**
-     `https://<HF_USERNAME>-svg-icon-library-mcp.hf.space/mcp`
-   - **Legacy SSE MCP URL:**
-     `https://<HF_USERNAME>-svg-icon-library-mcp.hf.space/sse`
-   - **Live SVGViewer Studio Web App:**
-     `https://<HF_USERNAME>-svg-icon-library-mcp.hf.space/`
-   - **Health Check:**
-     `https://<HF_USERNAME>-svg-icon-library-mcp.hf.space/health`
-
-On boot, the container downloads `icons-library.db.gz` directly from GitHub Releases (`latest`), verifies SHA-256, and checks for new daily updates every 6 hours automatically.
-
----
-
-## 2. Connect Local Stdio MCP (Windows / macOS / Linux)
+## Connect Remote MCP (Muse / Any Cloud or Local Agent)
 
 ```json
 {
   "mcpServers": {
     "svg-icon-library": {
-      "command": "python",
-      "args": ["/absolute/path/to/mcp_server.py"],
-      "env": {
-        "ICON_LIBRARY_REPO": "nehalmahamuddev/svg-icon-library-mcp",
-        "ICON_LIBRARY_TAG": "latest"
-      }
+      "url": "https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/mcp"
+    }
+  }
+}
+```
+
+## Optional: Local Offline Stdio MCP (Direct from GitHub via `uvx`)
+
+```json
+{
+  "mcpServers": {
+    "svg-icon-library": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/nehalmahamuddev/svg-icon-library-mcp",
+        "svg-icon-mcp"
+      ]
     }
   }
 }

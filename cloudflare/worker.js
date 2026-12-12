@@ -5,10 +5,11 @@
  * Zero D1 write limits, zero R2 credit card requirement, zero cold-start DB downloads.
  */
 
-const SERVER_INFO = { name: "svg-icon-library-mcp", version: "2.2.0" };
+const SERVER_INFO = { name: "svg-icon-library-mcp", version: "2.3.0" };
 const PROTOCOL_VERSION = "2025-03-26";
 const DEFAULT_REPO = "nehalmahamuddev/svg-icon-library-mcp";
 const DEFAULT_TAG = "latest";
+const DEFAULT_PUBLIC_ORIGIN = "https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev";
 const CACHE_NS = "https://svg-icon-cache.internal/v2/";
 
 const TOOLS_SPEC = [
@@ -353,9 +354,10 @@ async function getCollectionsMap(env, dir) {
   return { list: cols, map };
 }
 
-function tupleToIcon(t, colMap) {
+function tupleToIcon(t, colMap, publicOrigin = DEFAULT_PUBLIC_ORIGIN) {
   const cid = t[5] || null;
   const col = cid ? colMap.get(cid) : null;
+  const origin = publicOrigin.replace(/\/+$/, "");
   return {
     id: t[0],
     title: t[1],
@@ -375,7 +377,8 @@ function tupleToIcon(t, colMap) {
     color_count: t[8] || 0,
     is_multicolor: (t[8] || 0) > 1,
     byte_size: t[9] || 0,
-    source_url: `https://www.svgviewer.dev/s/${t[0]}/${t[2]}`,
+    preview_url: `${origin}/s/${t[0]}/${t[2]}`,
+    svg_url: `${origin}/api/icons/${t[0]}/svg`,
     _off: t[10],
     _len: t[11],
   };

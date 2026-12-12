@@ -82,6 +82,8 @@ jobs:
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest \
               release_artifacts/icons-library.db.gz \
+              release_artifacts/search-index.db.gz \
+              release_artifacts/svgs.bin \
               release_artifacts/release-manifest.json \
               --clobber
             gh release edit latest \
@@ -91,6 +93,8 @@ jobs:
           else
             gh release create latest \
               release_artifacts/icons-library.db.gz \
+              release_artifacts/search-index.db.gz \
+              release_artifacts/svgs.bin \
               release_artifacts/release-manifest.json \
               --title "$TITLE" \
               --notes-file release_artifacts/release-notes.md \

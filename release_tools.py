@@ -184,6 +184,172 @@ def finalize_release_db(
     }
 
 
+EDGE_SCHEMA_SQL = """
+PRAGMA page_size = 4096;
+PRAGMA journal_mode = OFF;
+PRAGMA synchronous = OFF;
+PRAGMA temp_store = MEMORY;
+PRAGMA cache_size = -128000;
+
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS collections (
+    collection_id INTEGER PRIMARY KEY,
+    slug TEXT,
+    name TEXT,
+    icon_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS icons (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    author TEXT,
+    license TEXT,
+    collection_id INTEGER,
+    collection_slug TEXT,
+    collection_name TEXT,
+    tags TEXT NOT NULL DEFAULT '[]',
+    view_box TEXT,
+    width TEXT,
+    height TEXT,
+    element_count INTEGER NOT NULL DEFAULT 0,
+    colors TEXT NOT NULL DEFAULT '[]',
+    color_count INTEGER NOT NULL DEFAULT 0,
+    is_multicolor INTEGER NOT NULL DEFAULT 0,
+    style TEXT NOT NULL DEFAULT 'unknown',
+    byte_size INTEGER NOT NULL DEFAULT 0,
+    source_url TEXT NOT NULL,
+    svg_offset INTEGER NOT NULL,
+    svg_len INTEGER NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS icons_fts USING fts5(
+    title,
+    slug,
+    collection_name,
+    tags,
+    author,
+    content='icons',
+    content_rowid='id',
+    tokenize='porter unicode61'
+);
+"""
+
+
+def build_edge_assets(
+    full_db_path: Path,
+    out_dir: Path,
+    gz_level: int = 6,
+) -> dict[str, Any]:
+    """Build compact search-index.db.gz (<50 MB) + svgs.bin (HTTP Range-addressable blob)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    edge_db = out_dir / "search-index.db"
+    edge_gz = out_dir / "search-index.db.gz"
+    svgs_bin = out_dir / "svgs.bin"
+    if edge_db.exists():
+        edge_db.unlink()
+
+    t0 = time.perf_counter()
+    print("[EDGE] Building compact search-index.db + svgs.bin (ORDER BY id DESC)...", flush=True)
+
+    src = sqlite3.connect(str(full_db_path))
+    dst = sqlite3.connect(str(edge_db))
+    dst.executescript(EDGE_SCHEMA_SQL)
+
+    dst.executemany(
+        "INSERT INTO meta(key, value) VALUES(?, ?)",
+        src.execute("SELECT key, value FROM meta").fetchall(),
+    )
+    dst.executemany(
+        "INSERT INTO collections(collection_id, slug, name, icon_count) VALUES(?, ?, ?, ?)",
+        src.execute("SELECT collection_id, slug, name, icon_count FROM collections").fetchall(),
+    )
+    dst.commit()
+
+    cur = src.execute(
+        """
+        SELECT
+            id, title, slug, author, license,
+            collection_id, collection_slug, collection_name,
+            tags, view_box, width, height, element_count,
+            colors, color_count, is_multicolor, style,
+            byte_size, source_url, svg_gz
+        FROM icons
+        ORDER BY id DESC
+        """
+    )
+
+    offset = 0
+    count = 0
+    try:
+        with svgs_bin.open("wb") as bin_f:
+            while True:
+                rows = cur.fetchmany(5000)
+                if not rows:
+                    break
+                batch = []
+                for r in rows:
+                    blob = bytes(r[19])
+                    blen = len(blob)
+                    bin_f.write(blob)
+                    batch.append((*r[:19], offset, blen))
+                    offset += blen
+                    count += 1
+                dst.executemany(
+                    """
+                    INSERT INTO icons(
+                        id, title, slug, author, license,
+                        collection_id, collection_slug, collection_name,
+                        tags, view_box, width, height, element_count,
+                        colors, color_count, is_multicolor, style,
+                        byte_size, source_url, svg_offset, svg_len
+                    )
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    batch,
+                )
+        dst.commit()
+    finally:
+        src.close()
+
+    print(f"[EDGE] Wrote {count:,} SVGs -> svgs.bin ({offset / (1024*1024):.1f} MB). Indexing...", flush=True)
+    dst.executescript(
+        """
+        CREATE INDEX IF NOT EXISTS idx_e_icons_collection_id ON icons(collection_id);
+        CREATE INDEX IF NOT EXISTS idx_e_icons_collection_slug ON icons(collection_slug);
+        CREATE INDEX IF NOT EXISTS idx_e_icons_license ON icons(license);
+        CREATE INDEX IF NOT EXISTS idx_e_icons_style ON icons(style);
+        INSERT INTO icons_fts(icons_fts) VALUES('rebuild');
+        VACUUM;
+        """
+    )
+    dst.commit()
+    dst.close()
+
+    edge_db_bytes = edge_db.stat().st_size
+    edge_gz_bytes, edge_gz_sha = compress_db_to_gz(edge_db, edge_gz, level=gz_level)
+    edge_db.unlink(missing_ok=True)
+    svgs_bin_bytes = svgs_bin.stat().st_size
+    svgs_bin_sha = sha256_file(svgs_bin)
+    dt = time.perf_counter() - t0
+    print(
+        f"[EDGE] Done in {dt:.1f}s | search-index.db: {edge_db_bytes/(1024*1024):.1f} MB -> "
+        f"GZ: {edge_gz_bytes/(1024*1024):.1f} MB | svgs.bin: {svgs_bin_bytes/(1024*1024):.1f} MB",
+        flush=True,
+    )
+    return {
+        "search_index_db_bytes": edge_db_bytes,
+        "search_index_gz_bytes": edge_gz_bytes,
+        "search_index_sha256": edge_gz_sha,
+        "svgs_bin_bytes": svgs_bin_bytes,
+        "svgs_bin_sha256": svgs_bin_sha,
+    }
+
+
 def write_release_artifacts(
     db_path: Path,
     out_dir: Path,
@@ -194,6 +360,8 @@ def write_release_artifacts(
     gz_path = out_dir / "icons-library.db.gz"
     manifest_path = out_dir / "release-manifest.json"
     notes_path = out_dir / "release-notes.md"
+
+    edge_info = build_edge_assets(db_path, out_dir, gz_level=gz_level)
 
     t0 = time.perf_counter()
     print(f"[PACK] Compressing {db_path.name} -> {gz_path.name} (gzip level {gz_level})...", flush=True)
@@ -208,8 +376,7 @@ def write_release_artifacts(
 
     repo = stats["repo"]
     tag = stats["release_tag"]
-    download_url = f"https://github.com/{repo}/releases/download/{tag}/icons-library.db.gz"
-    manifest_url = f"https://github.com/{repo}/releases/download/{tag}/release-manifest.json"
+    base_dl = f"https://github.com/{repo}/releases/download/{tag}"
 
     manifest = {
         **stats,
@@ -217,14 +384,17 @@ def write_release_artifacts(
         "db_bytes": raw_db_size,
         "gz_bytes": gz_size,
         "gz_sha256": gz_sha256,
-        "download_url": download_url,
-        "manifest_url": manifest_url,
+        "download_url": f"{base_dl}/icons-library.db.gz",
+        "manifest_url": f"{base_dl}/release-manifest.json",
+        "search_index_url": f"{base_dl}/search-index.db.gz",
+        "svgs_bin_url": f"{base_dl}/svgs.bin",
+        **edge_info,
     }
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8", newline="\n")
 
     notes = f"""# SVG Icon Library Release (`{tag}`)
 
-Automated self-contained SQLite + FTS5 icon catalog packaged for instant MCP & Studio access.
+Automated self-contained SQLite + FTS5 icon catalog packaged for instant Local & Remote Vercel MCP + Studio access.
 
 | Metric | Value |
 |---|---|
@@ -232,13 +402,10 @@ Automated self-contained SQLite + FTS5 icon catalog packaged for instant MCP & S
 | **Total Collections** | `{stats['total_collections']:,}` |
 | **New Icons Added** | `+{stats['new_icons_added']:,}` |
 | **Latest Icon ID** | `#{stats['max_icon_id']}` |
-| **Compressed Package (`icons-library.db.gz`)** | `{gz_size / (1024 * 1024):.1f} MB` |
-| **Uncompressed DB (`icons-library.db`)** | `{raw_db_size / (1024 * 1024):.1f} MB` |
-| **SHA-256** | `{gz_sha256}` |
+| **Full Package (`icons-library.db.gz`)** | `{gz_size / (1024 * 1024):.1f} MB` |
+| **Edge Search Index (`search-index.db.gz`)** | `{edge_info['search_index_gz_bytes'] / (1024 * 1024):.1f} MB` (`{edge_info['search_index_db_bytes'] / (1024 * 1024):.1f} MB` raw) |
+| **Range-Addressable SVGs (`svgs.bin`)** | `{edge_info['svgs_bin_bytes'] / (1024 * 1024):.1f} MB` |
 | **Updated At (UTC)** | `{stats['updated_at']}` |
-
-### Quick MCP Usage
-Point `mcp_server.py` to this repository (`ICON_LIBRARY_REPO={repo}`) — it automatically downloads, verifies SHA-256, caches `icons-library.db`, and checks `release-manifest.json` for daily updates.
 """
     notes_path.write_text(notes, encoding="utf-8", newline="\n")
     return manifest
@@ -611,7 +778,43 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--gzip-level", type=int, default=6)
     p_sync.add_argument("--github-output", type=str, default=None)
 
+    p_edge = sub.add_parser("edge", help="Build search-index.db.gz + svgs.bin from existing icons-library.db.gz")
+    p_edge.add_argument("--input-gz", type=Path, required=True)
+    p_edge.add_argument("--out-dir", type=Path, default=Path("release_artifacts"))
+    p_edge.add_argument("--repo", type=str, required=True)
+    p_edge.add_argument("--tag", type=str, default="latest")
+    p_edge.add_argument("--gzip-level", type=int, default=6)
+
     return p
+
+
+def cmd_edge(args: argparse.Namespace) -> int:
+    in_gz: Path = args.input_gz.resolve()
+    out_dir: Path = args.out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tmp_db = out_dir / "_tmp_full.db"
+    print(f"[EDGE] Decompressing {in_gz.name}...", flush=True)
+    decompress_gz_to_db(in_gz, tmp_db)
+    try:
+        edge_info = build_edge_assets(tmp_db, out_dir, gz_level=args.gzip_level)
+        manifest_path = out_dir / "release-manifest.json"
+        if manifest_path.exists():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        else:
+            manifest = {"repo": args.repo, "release_tag": args.tag}
+        base_dl = f"https://github.com/{args.repo}/releases/download/{args.tag}"
+        manifest.update(
+            {
+                "search_index_url": f"{base_dl}/search-index.db.gz",
+                "svgs_bin_url": f"{base_dl}/svgs.bin",
+                **edge_info,
+            }
+        )
+        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8", newline="\n")
+        print("[EDGE] Updated release-manifest.json!", flush=True)
+    finally:
+        tmp_db.unlink(missing_ok=True)
+    return 0
 
 
 def main() -> int:
@@ -620,6 +823,8 @@ def main() -> int:
         return cmd_pack(args)
     if args.command == "sync":
         return asyncio.run(cmd_sync(args))
+    if args.command == "edge":
+        return cmd_edge(args)
     return 1
 
 

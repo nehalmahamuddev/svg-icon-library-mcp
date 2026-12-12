@@ -5,7 +5,7 @@
  * Zero D1 write limits, zero R2 credit card requirement, zero cold-start DB downloads.
  */
 
-const SERVER_INFO = { name: "svg-icon-library-mcp", version: "2.0.0" };
+const SERVER_INFO = { name: "svg-icon-library-mcp", version: "2.2.0" };
 const PROTOCOL_VERSION = "2025-03-26";
 const DEFAULT_REPO = "nehalmahamuddev/svg-icon-library-mcp";
 const DEFAULT_TAG = "latest";
@@ -152,6 +152,18 @@ function tokenize(text) {
   return [...new Set(matches.filter((t) => t.length >= 2))];
 }
 
+function singularCandidates(tok) {
+  const out = [];
+  if (tok.length > 4 && tok.endsWith("ies")) out.push(tok.slice(0, -3) + "y");
+  if (tok.length > 4 && (tok.endsWith("ches") || tok.endsWith("shes") || tok.endsWith("xes") || tok.endsWith("zes"))) {
+    out.push(tok.slice(0, -2));
+  }
+  if (tok.length > 3 && tok.endsWith("s") && !tok.endsWith("ss")) {
+    out.push(tok.slice(0, -1));
+  }
+  return out;
+}
+
 async function inflateZlib(uint8) {
   const ds = new DecompressionStream("deflate");
   const writer = ds.writable.getWriter();
@@ -181,7 +193,7 @@ async function cachedFetchBytes(cacheKey, url, headers = {}, ttlSeconds = 3600, 
   }
 
   const resp = await fetch(url, {
-    headers: { "User-Agent": "svg-icon-library-cf-worker/2.0", ...headers },
+    headers: { "User-Agent": "svg-icon-library-cf-worker/2.1", ...headers },
     redirect: "follow",
   });
   if (!resp.ok && resp.status !== 206) {
@@ -227,6 +239,111 @@ async function getShard(env, dir, key) {
   return JSON.parse(jsonText);
 }
 
+/**
+ * Fetch multiple cf-index.bin shards with Edge Cache check + HTTP Range coalescing
+ * so adjacent shards (e.g. m/100, m/101, m/102) use ONLY 1 subrequest total!
+ */
+async function getShardsBatch(env, dir, keys, budget = { left: 32 }) {
+  const uniqueKeys = [...new Set(keys)].filter((k) => Boolean(dir.entries[k]));
+  const result = new Map();
+  if (uniqueKeys.length === 0 || budget.left <= 2) return result;
+
+  const cache = caches.default;
+  const base = releaseBase(env);
+  const ver = (dir.bin_sha256 || "v1").slice(0, 12);
+
+  // Check Edge Cache only if we have plenty of subrequest budget; otherwise coalesce straight to 1 Range fetch
+  const missing = [];
+  if (uniqueKeys.length <= 6 && budget.left > uniqueKeys.length + 6) {
+    await Promise.all(
+      uniqueKeys.map(async (key) => {
+        budget.left -= 1;
+        const reqKey = new Request(CACHE_NS + encodeURIComponent(`shard:${ver}:${key}`));
+        const hit = await cache.match(reqKey);
+        if (hit) {
+          const bytes = new Uint8Array(await hit.arrayBuffer());
+          result.set(key, JSON.parse(await inflateZlib(bytes)));
+        } else {
+          const [off, len] = dir.entries[key];
+          missing.push({ key, off, len });
+        }
+      })
+    );
+  } else {
+    for (const key of uniqueKeys) {
+      const [off, len] = dir.entries[key];
+      missing.push({ key, off, len });
+    }
+  }
+
+  if (missing.length === 0 || budget.left <= 2) return result;
+
+  // Coalesce nearby byte ranges aggressively (within 128 KB gap, up to 1 MB chunk) to minimize subrequests
+  missing.sort((a, b) => a.off - b.off);
+  const groups = [];
+  let cur = [missing[0]];
+  let gStart = missing[0].off;
+  let gEnd = missing[0].off + missing[0].len;
+
+  for (let i = 1; i < missing.length; i++) {
+    const it = missing[i];
+    if (it.off - gEnd <= 131072 && it.off + it.len - gStart <= 1048576) {
+      cur.push(it);
+      gEnd = Math.max(gEnd, it.off + it.len);
+    } else {
+      groups.push({ items: cur, start: gStart, end: gEnd - 1 });
+      cur = [it];
+      gStart = it.off;
+      gEnd = it.off + it.len;
+    }
+  }
+  groups.push({ items: cur, start: gStart, end: gEnd - 1 });
+
+  // Each GitHub Release fetch uses ~2 subrequests (302 redirect + CDN)
+  const maxGroups = Math.max(1, Math.floor((budget.left - 2) / 2));
+  const safeGroups = groups.slice(0, maxGroups);
+  budget.left -= safeGroups.length * 2;
+
+  await Promise.all(
+    safeGroups.map(async (grp) => {
+      const resp = await fetch(`${base}/cf-index.bin`, {
+        headers: {
+          "User-Agent": "svg-icon-library-cf-worker/2.2",
+          Range: `bytes=${grp.start}-${grp.end}`,
+        },
+        redirect: "follow",
+      });
+      if (!resp.ok && resp.status !== 206) {
+        throw new Error(`Shard batch fetch failed (${resp.status})`);
+      }
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      await Promise.all(
+        grp.items.map(async (it) => {
+          const rel = it.off - grp.start;
+          const slice = buf.subarray(rel, rel + it.len);
+          if (budget.left > 8) {
+            budget.left -= 1;
+            const reqKey = new Request(CACHE_NS + encodeURIComponent(`shard:${ver}:${it.key}`));
+            await cache.put(
+              reqKey,
+              new Response(slice, {
+                status: 200,
+                headers: {
+                  "Content-Type": "application/octet-stream",
+                  "Cache-Control": "public, max-age=86400",
+                },
+              })
+            );
+          }
+          result.set(it.key, JSON.parse(await inflateZlib(slice)));
+        })
+      );
+    })
+  );
+
+  return result;
+}
+
 async function getCollectionsMap(env, dir) {
   const cols = (await getShard(env, dir, "collections")) || [];
   const map = new Map();
@@ -237,7 +354,6 @@ async function getCollectionsMap(env, dir) {
 }
 
 function tupleToIcon(t, colMap) {
-  // [id, title, slug, author, license, cid, style, vb, color_count, byte_size, off, slen]
   const cid = t[5] || null;
   const col = cid ? colMap.get(cid) : null;
   return {
@@ -272,20 +388,11 @@ function stripInternal(icon) {
 
 async function fetchIconTuplesByIds(env, dir, ids) {
   const shardSize = dir.meta_shard_size || 1000;
-  const neededShards = new Map();
-  for (const id of ids) {
-    const sid = Math.floor(id / shardSize);
-    if (!neededShards.has(sid)) neededShards.set(sid, []);
-    neededShards.get(sid).push(id);
-  }
-
-  const shardEntries = [...neededShards.keys()];
-  const loaded = await Promise.all(
-    shardEntries.map(async (sid) => [sid, (await getShard(env, dir, `m/${sid}`)) || []])
-  );
+  const keys = [...new Set(ids.map((id) => `m/${Math.floor(id / shardSize)}`))];
+  const shardMap = await getShardsBatch(env, dir, keys);
 
   const byId = new Map();
-  for (const [, rows] of loaded) {
+  for (const rows of shardMap.values()) {
     for (const r of rows) {
       byId.set(r[0], r);
     }
@@ -299,7 +406,6 @@ async function fetchSvgsForIcons(env, dir, icons) {
   const valid = icons.filter((ic) => ic._len > 0);
   if (valid.length === 0) return new Map();
 
-  // Coalesce contiguous/nearby ranges (within 16 KB gap, max 512 KB chunk)
   const sorted = [...valid].sort((a, b) => a._off - b._off);
   const groups = [];
   let cur = [sorted[0]];
@@ -308,7 +414,7 @@ async function fetchSvgsForIcons(env, dir, icons) {
 
   for (let i = 1; i < sorted.length; i++) {
     const it = sorted[i];
-    if (it._off - gEnd <= 16384 && it._off + it._len - gStart <= 524288) {
+    if (it._off - gEnd <= 32768 && it._off + it._len - gStart <= 524288) {
       cur.push(it);
       gEnd = Math.max(gEnd, it._off + it._len);
     } else {
@@ -322,7 +428,7 @@ async function fetchSvgsForIcons(env, dir, icons) {
 
   const svgMap = new Map();
   await Promise.all(
-    groups.map(async (grp) => {
+    groups.slice(0, 20).map(async (grp) => {
       const buf = await cachedFetchBytes(
         `svg:${ver}:${grp.start}-${grp.end}`,
         `${base}/svgs.bin`,
@@ -358,6 +464,20 @@ function applySvgTransforms(svgText, { width, height, currentColor, color }) {
   if (width || height) {
     out = out.replace(/<svg\b([^>]*)>/i, (_, attrs) => {
       let a = attrs;
+      // Remove conflicting inline style width/height (e.g. style="width: 1em;height: 1em;")
+      a = a.replace(/\bstyle\s*=\s*(["'])([^"']*)\1/i, (_m, q, styleBody) => {
+        const cleaned = styleBody
+          .split(";")
+          .map((s) => s.trim())
+          .filter((s) => {
+            if (!s) return false;
+            if (width && /^width\s*:/i.test(s)) return false;
+            if (height && /^height\s*:/i.test(s)) return false;
+            return true;
+          })
+          .join("; ");
+        return cleaned ? `style=${q}${cleaned}${q}` : "";
+      });
       if (width) {
         if (/\bwidth\s*=/i.test(a)) {
           a = a.replace(/\bwidth\s*=\s*["'][^"']*["']/i, `width="${width}"`);
@@ -388,86 +508,102 @@ async function searchIcons(
   const { map: colMap, list: colList } = await getCollectionsMap(env, dir);
   const safeLimit = Math.min(Math.max(Number(limit) || 48, 1), 100);
   const safeOffset = Math.max(Number(offset) || 0, 0);
+  const budget = { left: 30 };
 
   let candidateIds = null;
+  let isCollectionScoped = false;
 
   // Collection filter
   if (collectionId != null) {
+    isCollectionScoped = true;
     const cBucket = await getShard(env, dir, `c/${collectionId % (dir.col_buckets || 256)}`);
     candidateIds = (cBucket && cBucket[String(collectionId)]) || [];
   } else if (collection) {
+    isCollectionScoped = true;
     const qCol = collection.toLowerCase();
     const matchedCols = colList
       .filter((c) => c[1].toLowerCase() === qCol || c[2].toLowerCase().includes(qCol))
-      .slice(0, 8);
+      .slice(0, 6);
     const idSet = new Set();
-    const buckets = await Promise.all(
-      matchedCols.map((c) => getShard(env, dir, `c/${c[0] % (dir.col_buckets || 256)}`))
-    );
-    matchedCols.forEach((c, idx) => {
-      for (const id of (buckets[idx] && buckets[idx][String(c[0])]) || []) {
+    const bucketKeys = matchedCols.map((c) => `c/${c[0] % (dir.col_buckets || 256)}`);
+    const bMap = await getShardsBatch(env, dir, bucketKeys, budget);
+    for (const c of matchedCols) {
+      const b = bMap.get(`c/${c[0] % (dir.col_buckets || 256)}`);
+      for (const id of (b && b[String(c[0])]) || []) {
         idSet.add(id);
       }
-    });
+    }
     candidateIds = [...idSet];
   }
 
-  // Full-text inverted index query
+  // Full-text inverted index query (skip global truncated postings when scoped to a collection -> direct match!)
   const tokens = tokenize(q);
-  if (tokens.length > 0) {
+  const hasStyle = Boolean(style && style.toLowerCase() !== "any");
+  const hasLicense = Boolean(license && license.toLowerCase() !== "any");
+  const hasCollectionTextQuery = isCollectionScoped && tokens.length > 0;
+
+  if (tokens.length > 0 && !isCollectionScoped) {
     const numBuckets = dir.token_buckets || 512;
-    const bucketIds = [...new Set(tokens.map((t) => fnv1a32(t) % numBuckets))];
-    const loadedBuckets = new Map();
-    await Promise.all(
-      bucketIds.map(async (b) => {
-        loadedBuckets.set(b, (await getShard(env, dir, `t/${b}`)) || {});
-      })
-    );
+    const allLookupTerms = new Set();
+    for (const tok of tokens) {
+      allLookupTerms.add(tok);
+      for (const s of singularCandidates(tok)) allLookupTerms.add(s);
+    }
+    const bucketKeys = [...new Set([...allLookupTerms].map((t) => `t/${fnv1a32(t) % numBuckets}`))];
+    const loadedBuckets = await getShardsBatch(env, dir, bucketKeys, budget);
 
     const postingsPerToken = tokens.map((tok) => {
-      const bucket = loadedBuckets.get(fnv1a32(tok) % numBuckets) || {};
-      if (bucket[tok]) return bucket[tok];
-      // Prefix fallback inside bucket if exact word isn't found
-      const prefixMatches = [];
-      for (const [k, ids] of Object.entries(bucket)) {
-        if (k.startsWith(tok)) {
-          for (const id of ids) {
-            prefixMatches.push(id);
-            if (prefixMatches.length >= 600) break;
+      const exactBucket = loadedBuckets.get(`t/${fnv1a32(tok) % numBuckets}`) || {};
+      const merged = [];
+      const seen = new Set();
+      const addAll = (arr) => {
+        if (!arr) return;
+        for (const id of arr) {
+          if (!seen.has(id)) {
+            seen.add(id);
+            merged.push(id);
           }
         }
-        if (prefixMatches.length >= 600) break;
+      };
+
+      addAll(exactBucket[tok]);
+
+      if (merged.length < 100) {
+        for (const sg of singularCandidates(tok)) {
+          const sgBucket = loadedBuckets.get(`t/${fnv1a32(sg) % numBuckets}`) || {};
+          addAll(sgBucket[sg]);
+        }
       }
-      return prefixMatches;
+
+      if (merged.length === 0) {
+        for (const [k, ids] of Object.entries(exactBucket)) {
+          if (k.startsWith(tok)) {
+            addAll(ids);
+            if (merged.length >= 600) break;
+          }
+        }
+      }
+      return merged;
     });
 
-    // Intersect posting lists (smallest first)
     const sortedLists = [...postingsPerToken].sort((a, b) => a.length - b.length);
     let matched = sortedLists[0] || [];
     for (let i = 1; i < sortedLists.length && matched.length > 0; i++) {
       const s = new Set(sortedLists[i]);
       matched = matched.filter((id) => s.has(id));
     }
-
-    if (candidateIds !== null) {
-      const cSet = new Set(candidateIds);
-      candidateIds = matched.filter((id) => cSet.has(id));
-    } else {
-      candidateIds = matched;
-    }
+    candidateIds = matched;
   }
 
-  // Unfiltered browse: walk newest meta shards directly!
-  const hasSecondaryFilter =
-    (style && style.toLowerCase() !== "any") || (license && license.toLowerCase() !== "any");
+  const hasSecondaryFilter = hasStyle || hasLicense || hasCollectionTextQuery;
 
+  // Unfiltered browse
   if (candidateIds === null && !hasSecondaryFilter) {
     const latestIds = (await getShard(env, dir, "latest_ids")) || [];
     let pageIds;
     if (safeOffset + safeLimit <= latestIds.length) {
       pageIds = latestIds.slice(safeOffset, safeOffset + safeLimit);
     } else {
-      // Walk meta_shard_ids for deep pagination
       const shardIds = dir.meta_shard_ids || [];
       const approxIdx = Math.min(shardIds.length - 1, Math.floor(safeOffset / 1000));
       const shardRows = (await getShard(env, dir, `m/${shardIds[approxIdx]}`)) || [];
@@ -489,33 +625,82 @@ async function searchIcons(
     };
   }
 
-  // If only style/license filter without query, sample newest shards
   if (candidateIds === null) {
     candidateIds = (await getShard(env, dir, "latest_ids")) || [];
   }
 
-  // If secondary filters exist, scan up to 400 candidates; otherwise slice exact page
-  const fetchWindow = hasSecondaryFilter
-    ? candidateIds.slice(0, Math.min(candidateIds.length, 400))
-    : candidateIds.slice(safeOffset, safeOffset + safeLimit);
-
-  const tuples = await fetchIconTuplesByIds(env, dir, fetchWindow);
-  let filtered = tuples.map((t) => tupleToIcon(t, colMap));
-
-  if (style && style.toLowerCase() !== "any") {
-    const sLow = style.toLowerCase();
-    filtered = filtered.filter((ic) => (ic.style || "").toLowerCase() === sLow);
+  // Fast path without secondary filter: fetch exact page IDs only (uses Range coalescing)
+  if (!hasSecondaryFilter) {
+    const pageIds = candidateIds.slice(safeOffset, safeOffset + safeLimit);
+    const tuples = await fetchIconTuplesByIds(env, dir, pageIds);
+    const icons = tuples.map((t) => tupleToIcon(t, colMap));
+    if (includeSvg && icons.length > 0) {
+      const svgMap = await fetchSvgsForIcons(env, dir, icons);
+      for (const ic of icons) ic.svg = svgMap.get(ic.id) || "";
+    }
+    return {
+      icons: icons.map(stripInternal),
+      total: candidateIds.length,
+      limit: safeLimit,
+      offset: safeOffset,
+      has_more: safeOffset + icons.length < candidateIds.length,
+    };
   }
-  if (license && license.toLowerCase() !== "any") {
-    const lLow = license.toLowerCase();
-    filtered = filtered.filter((ic) => (ic.license || "").toLowerCase() === lLow);
+
+  // Subrequest-safe secondary filtering (style / license / collection text search)
+  const shardSize = dir.meta_shard_size || 1000;
+  const byShard = new Map();
+  for (const id of candidateIds) {
+    const sid = Math.floor(id / shardSize);
+    if (!byShard.has(sid)) byShard.set(sid, []);
+    byShard.get(sid).push(id);
+  }
+  const byDensity = [...byShard.entries()].sort((a, b) => b[1].length - a[1].length);
+  const byNewest = [...byShard.entries()].sort((a, b) => b[0] - a[0]);
+  const rankedShards = [];
+  const pickedShardIds = new Set();
+  const maxLen = Math.max(byDensity.length, byNewest.length);
+  for (let i = 0; i < maxLen && rankedShards.length < 18; i++) {
+    if (i < byNewest.length && !pickedShardIds.has(byNewest[i][0])) {
+      pickedShardIds.add(byNewest[i][0]);
+      rankedShards.push(byNewest[i]);
+    }
+    if (rankedShards.length < 18 && i < byDensity.length && !pickedShardIds.has(byDensity[i][0])) {
+      pickedShardIds.add(byDensity[i][0]);
+      rankedShards.push(byDensity[i]);
+    }
   }
 
-  const total = hasSecondaryFilter ? filtered.length : candidateIds.length;
-  const pageIcons = hasSecondaryFilter
-    ? filtered.slice(safeOffset, safeOffset + safeLimit)
-    : filtered;
+  const sLow = style.toLowerCase();
+  const lLow = license.toLowerCase();
+  const matchedIcons = [];
+  const targetCount = safeOffset + safeLimit;
 
+  for (let i = 0; i < rankedShards.length && matchedIcons.length < targetCount && budget.left > 4; i += 6) {
+    const chunk = rankedShards.slice(i, i + 6);
+    const shardKeys = chunk.map(([sid]) => `m/${sid}`);
+    const loaded = await getShardsBatch(env, dir, shardKeys, budget);
+
+    for (const [sid, wantedIds] of chunk) {
+      const rows = loaded.get(`m/${sid}`);
+      if (!rows) continue;
+      const wantedSet = new Set(wantedIds);
+      for (const r of rows) {
+        if (!wantedSet.has(r[0])) continue;
+        if (hasCollectionTextQuery) {
+          const hay = `${r[1]} ${r[2]}`.toLowerCase();
+          if (!tokens.every((t) => hay.includes(t) || singularCandidates(t).some((sg) => hay.includes(sg)))) {
+            continue;
+          }
+        }
+        if (hasStyle && (r[6] || "").toLowerCase() !== sLow) continue;
+        if (hasLicense && (r[4] || "").toLowerCase() !== lLow) continue;
+        matchedIcons.push(tupleToIcon(r, colMap));
+      }
+    }
+  }
+
+  const pageIcons = matchedIcons.slice(safeOffset, safeOffset + safeLimit);
   if (includeSvg && pageIcons.length > 0) {
     const svgMap = await fetchSvgsForIcons(env, dir, pageIcons);
     for (const ic of pageIcons) ic.svg = svgMap.get(ic.id) || "";
@@ -523,10 +708,10 @@ async function searchIcons(
 
   return {
     icons: pageIcons.map(stripInternal),
-    total,
+    total: matchedIcons.length,
     limit: safeLimit,
     offset: safeOffset,
-    has_more: safeOffset + pageIcons.length < total,
+    has_more: safeOffset + pageIcons.length < matchedIcons.length,
   };
 }
 
@@ -560,15 +745,12 @@ async function listCollections(env, q = "", limit = 40, offset = 0, includeSampl
 
   if (includeSampleSvg && page.length > 0) {
     const colBuckets = dir.col_buckets || 256;
-    const uniqueBuckets = [...new Set(page.map((c) => c.collection_id % colBuckets))];
-    const loaded = new Map();
-    await Promise.all(
-      uniqueBuckets.map(async (b) => loaded.set(b, (await getShard(env, dir, `c/${b}`)) || {}))
-    );
+    const uniqueKeys = [...new Set(page.map((c) => `c/${c.collection_id % colBuckets}`))];
+    const loaded = await getShardsBatch(env, dir, uniqueKeys);
     const sampleIds = [];
     const colToSample = new Map();
     for (const col of page) {
-      const ids = loaded.get(col.collection_id % colBuckets)?.[String(col.collection_id)];
+      const ids = loaded.get(`c/${col.collection_id % colBuckets}`)?.[String(col.collection_id)];
       if (ids && ids.length > 0) {
         sampleIds.push(ids[0]);
         colToSample.set(col.collection_id, ids[0]);
@@ -716,7 +898,7 @@ async function dispatchMcp(env, msg) {
   }
 }
 
-// ── Static Studio Asset Proxy (Edge Cached 24h) ───────────────────────────────
+// ── Static Studio Asset Proxy (Edge Cached) ───────────────────────────────────
 
 async function serveStudioAsset(env, filename, contentType, ttl = 86400) {
   const base = releaseBase(env);
@@ -743,12 +925,20 @@ export default {
     }
 
     try {
-      // 1. Streamable HTTP MCP Endpoint (/mcp)
+      // 1. Streamable HTTP MCP Endpoint (/mcp) — strict MCP 2025-03-26 compliance
       if (path === "/mcp" || path === "/api/mcp") {
         if (method === "DELETE") {
           return new Response(null, { status: 204, headers: corsHeaders() });
         }
         if (method === "GET") {
+          const accept = request.headers.get("Accept") || "";
+          // Per MCP 2025-03-26 Streamable HTTP spec: return 405 if server doesn't offer SSE on GET /mcp
+          if (accept.includes("text/event-stream")) {
+            return new Response(null, {
+              status: 405,
+              headers: corsHeaders({ Allow: "POST, DELETE, OPTIONS" }),
+            });
+          }
           return jsonResponse({
             name: SERVER_INFO.name,
             version: SERVER_INFO.version,

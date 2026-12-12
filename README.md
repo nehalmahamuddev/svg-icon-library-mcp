@@ -1,23 +1,50 @@
-# SVG Icon Library + Cloudflare Workers Remote MCP + Studio
+# SVG Icon Library MCP & Studio
 
-A **100% free, zero-credit-card, zero-cold-start** icon library with **532,494+ SVG icons** across **6,983+ collections**, deployed live on **Cloudflare Workers** + **GitHub Releases**:
-
-### Live Production Endpoints (Cloudflare Workers)
-- **Remote Streamable HTTP MCP URL (Muse / Claude / Antigravity / Cursor):**
-  `https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/mcp`
-- **Live SVGViewer Studio Web App:**
-  `https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/s/626871/order-in-progress`
-- **Health Check:**
-  `https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/health`
-
-### Architecture
-- **Cloudflare Workers (`cloudflare/worker.js`):** 100,000 requests/day FREE, global edge cache, serves BOTH the live React SVGViewer Studio UI (`/`) and the Streamable HTTP MCP (`/mcp`) using native Web `DecompressionStream("deflate")` and HTTP 206 Partial Content Range requests.
-- **GitHub Releases (`latest`):** Hosts `cf-index.bin` (`17.4 MB`, 1,308 tiny zlib shards), `cf-dir.json` (`33 KB`), `svgs.bin` (`587.5 MB` HTTP Range SVG blob), and `icons-library.db.gz` (for offline local stdio MCP).
-- **GitHub Actions Daily Sync (`.github/workflows/daily-sync.yml`):** Automatically scrapes new icons daily at `03:00 UTC` and updates all release assets.
+A **free, zero-auth, globally edge-hosted** Model Context Protocol (**MCP**) server and visual SVG editor giving AI agents and developers instant access to **532,494+ SVG icons** across **6,983+ curated collections** — automatically updated daily.
 
 ---
 
-## Connect Remote MCP (Muse / Any Cloud or Local Agent)
+## Live Endpoints
+
+| Service | URL |
+|---|---|
+| **Remote MCP Server (Streamable HTTP)** | `https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/mcp` |
+| **Live Icon Preview & Editor Studio** | https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/ |
+| **Health & Stats Endpoint** | https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/health |
+| **Direct Raw SVG Endpoint** | `https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/api/icons/{id}/svg` |
+
+- **No API key or login required**
+- **No installation needed** (Remote Streamable HTTP transport, MCP `2025-03-26`)
+- **Daily auto-sync** via GitHub Actions + GitHub Releases
+
+---
+
+## Quick Setup — Connect the MCP Server
+
+### Method 1: Remote HTTPS MCP (Recommended — Works Everywhere)
+
+Just point your MCP client to:
+
+```text
+https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/mcp
+```
+
+#### Antigravity
+Add to `~/.gemini/config/mcp_config.json`, then click **Additional Options (`...`) → MCP Servers → Refresh**:
+
+```json
+{
+  "mcpServers": {
+    "svg-icon-library": {
+      "url": "https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/mcp",
+      "serverUrl": "https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/mcp"
+    }
+  }
+}
+```
+
+#### Cursor
+Add to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 
 ```json
 {
@@ -29,7 +56,68 @@ A **100% free, zero-credit-card, zero-cold-start** icon library with **532,494+ 
 }
 ```
 
-## Optional: Local Offline Stdio MCP (Direct from GitHub via `uvx`)
+#### Claude Code (CLI)
+```bash
+claude mcp add --transport http svg-icon-library https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/mcp
+```
+
+#### VS Code (GitHub Copilot)
+Add to `.vscode/mcp.json`:
+
+```json
+{
+  "servers": {
+    "svg-icon-library": {
+      "type": "http",
+      "url": "https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/mcp"
+    }
+  }
+}
+```
+
+#### Windsurf
+Add to `~/.codeium/windsurf/mcp_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "svg-icon-library": {
+      "serverUrl": "https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/mcp"
+    }
+  }
+}
+```
+
+#### Claude Desktop (via `mcp-remote`)
+Add to `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "svg-icon-library": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/mcp"
+      ]
+    }
+  }
+}
+```
+
+#### Cloud Agents (Muse, Web MCP Clients, etc.)
+Paste the Remote Streamable HTTP MCP URL directly into your agent's MCP URL field:
+
+```text
+https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/mcp
+```
+
+---
+
+### Method 2: Offline Local Stdio MCP (Direct from GitHub via `uvx`)
+
+Prefer fully offline `<2 ms` SQLite FTS5 search on your own machine? Run the zero-dependency Python MCP server directly from GitHub — it automatically downloads, verifies (`SHA-256`), and caches `icons-library.db.gz` from GitHub Releases on first launch:
 
 ```json
 {
@@ -46,13 +134,72 @@ A **100% free, zero-credit-card, zero-cold-start** icon library with **532,494+ 
 }
 ```
 
+*(Requires Python 3.10+ and [`uv`](https://docs.astral.sh/uv/); zero third-party Python dependencies needed.)*
+
 ---
 
 ## Available MCP Tools
-| Tool | Description |
-|---|---|
-| `search_icons` | BM25 FTS5 full-text search across 532k+ icons (`query`, `style`, `license`, `collection`, `limit`) |
-| `get_icon` | Returns raw SVG markup + metadata by `id`, with optional live `width`, `height`, `color`, or `current_color` overrides |
-| `list_collections` | Search & browse 6,983+ curated icon collections |
-| `get_collection_icons` | List icons from a single collection for consistent UI styling |
-| `library_status` | Show total icons, build date, mode, and optionally sync newer daily releases (`sync_now: true`) |
+
+| Tool | Description | Key Parameters |
+|---|---|---|
+| `search_icons` | Instant full-text search across 532,494+ icons | `query` *(required)*, `style` (`filled` \| `outline` \| `duotone` \| `multicolor`), `license`, `collection`, `limit` (`1–50`) |
+| `get_icon` | Fetch raw `<svg>` markup, `preview_url`, `svg_url`, and metadata | `id` *(required)*, `width`, `height`, `color` (hex), `current_color` (`boolean`) |
+| `list_collections` | Browse or search 6,983+ icon packs for consistent UI styling | `query`, `limit` (`1–100`), `offset` |
+| `get_collection_icons` | List all icons inside a specific collection | `collection_id` *(required)*, `limit` (`1–100`), `offset` |
+| `library_status` | Return icon counts, release timestamp, and optional cache sync | `sync_now` (`boolean`) |
+
+### Example Prompts You Can Ask Your AI Agent
+- *"Find a clean outline shopping cart SVG icon and inline it into my navbar at 24×24 with `currentColor`."*
+- *"Search the `feathericon` collection for `home`, `settings`, and `user` icons so my sidebar has a consistent style."*
+- *"Get a CC0 rocket icon, recolor it to `#f97316`, and save it as `public/rocket.svg`."*
+
+---
+
+## Verify Connection with `curl`
+
+```bash
+curl -s -X POST https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev/mcp \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_icons","arguments":{"query":"rocket","limit":3}}}'
+```
+
+---
+
+## Architecture
+
+```text
+GitHub Actions (.github/workflows/daily-sync.yml, 03:00 UTC daily)
+   │  Incremental scrape of new icons + collection enrichment
+   ▼
+GitHub Releases ("latest")
+   ├── cf-index.bin (17.4 MB, 1,308 zlib-compressed search & metadata shards)
+   ├── cf-dir.json  (33 KB shard byte-offset directory)
+   ├── svgs.bin     (587.5 MB HTTP 206 Range-addressable compressed SVG blob)
+   └── icons-library.db.gz (self-contained SQLite + FTS5 for offline stdio MCP)
+   │
+   ▼  HTTP 206 Range requests + Cloudflare Edge Cache
+Cloudflare Workers (cloudflare/worker.js)
+   ├── POST /mcp           → Remote Streamable HTTP MCP server
+   ├── GET  /api/*         → REST API for the web studio
+   └── GET  /, /s/:id/:slug → Live React + CodeMirror 6 SVGViewer Studio UI
+```
+
+---
+
+## Run Locally (Development / Self-Hosting)
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/nehalmahamuddev/svg-icon-library-mcp.git
+cd svg-icon-library-mcp
+
+# 2. Install Python dependencies & build the React Studio frontend
+pip install -r requirements.txt
+cd app && npm ci && npm run build && cd ..
+
+# 3. Start the local Studio + Remote MCP server (auto-downloads DB from GitHub Releases)
+USE_GITHUB_RELEASE=1 python server.py --port 3456
+# Studio UI : http://127.0.0.1:3456/
+# Local MCP : http://127.0.0.1:3456/mcp
+```

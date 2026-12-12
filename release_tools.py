@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import json
@@ -291,75 +292,100 @@ def cmd_pack(args: argparse.Namespace) -> int:
             colors, color_count, is_multicolor, style,
             byte_size, file_path, source_url
         FROM icons
-        ORDER BY id ASC
+        ORDER BY collection_id ASC
         """
     )
 
+    # Drop secondary indexes during bulk load, recreate after (much faster)
+    dst.executescript(
+        """
+        DROP INDEX IF EXISTS idx_r_icons_collection_id;
+        DROP INDEX IF EXISTS idx_r_icons_collection_slug;
+        DROP INDEX IF EXISTS idx_r_icons_license;
+        DROP INDEX IF EXISTS idx_r_icons_style;
+        """
+    )
+
+    def _read_and_compress(row_tuple: tuple[Any, ...]) -> tuple[Any, ...] | None:
+        fp = lib_dir / Path(row_tuple[18])
+        try:
+            raw_bytes = fp.read_bytes()
+        except OSError:
+            return None
+        svg_gz = zlib.compress(raw_bytes, level=6)
+        return (
+            row_tuple[0],
+            row_tuple[1],
+            row_tuple[2],
+            row_tuple[3],
+            row_tuple[4],
+            row_tuple[5],
+            row_tuple[6],
+            row_tuple[7],
+            row_tuple[8] or "[]",
+            row_tuple[9],
+            row_tuple[10],
+            row_tuple[11],
+            row_tuple[12],
+            row_tuple[13] or "[]",
+            row_tuple[14],
+            row_tuple[15],
+            row_tuple[16],
+            len(raw_bytes),
+            row_tuple[19],
+            sqlite3.Binary(svg_gz),
+        )
+
     packed = 0
     missing = 0
-    batch: list[tuple[Any, ...]] = []
+    last_logged = 0
 
-    while True:
-        rows = cur.fetchmany(2000)
-        if not rows:
-            break
-        for r in rows:
-            fp = lib_dir / Path(r["file_path"])
-            if not fp.exists():
-                missing += 1
-                continue
-            raw_bytes = fp.read_bytes()
-            svg_gz = zlib.compress(raw_bytes, level=6)
-            batch.append(
-                (
-                    r["id"],
-                    r["title"],
-                    r["slug"],
-                    r["author"],
-                    r["license"],
-                    r["collection_id"],
-                    r["collection_slug"],
-                    r["collection_name"],
-                    r["tags"] or "[]",
-                    r["view_box"],
-                    r["width"],
-                    r["height"],
-                    r["element_count"],
-                    r["colors"] or "[]",
-                    r["color_count"],
-                    r["is_multicolor"],
-                    r["style"],
-                    len(raw_bytes),
-                    r["source_url"],
-                    sqlite3.Binary(svg_gz),
+    dst.execute("BEGIN")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        while True:
+            rows = cur.fetchmany(4000)
+            if not rows:
+                break
+            raw_tuples = [tuple(r) for r in rows]
+            results = list(pool.map(_read_and_compress, raw_tuples))
+            batch = [x for x in results if x is not None]
+            missing += len(results) - len(batch)
+
+            if batch:
+                dst.executemany(
+                    """
+                    INSERT INTO icons(
+                        id, title, slug, author, license,
+                        collection_id, collection_slug, collection_name,
+                        tags, view_box, width, height, element_count,
+                        colors, color_count, is_multicolor, style,
+                        byte_size, source_url, svg_gz
+                    )
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    batch,
                 )
-            )
-            packed += 1
+                packed += len(batch)
 
-        if batch:
-            dst.executemany(
-                """
-                INSERT INTO icons(
-                    id, title, slug, author, license,
-                    collection_id, collection_slug, collection_name,
-                    tags, view_box, width, height, element_count,
-                    colors, color_count, is_multicolor, style,
-                    byte_size, source_url, svg_gz
+            if packed - last_logged >= 20000 or packed + missing >= total_expected:
+                last_logged = packed
+                dt = max(0.1, time.perf_counter() - t0)
+                print(
+                    f"[PACK] {packed:,}/{total_expected:,} icons ({packed/total_expected*100:.1f}%) "
+                    f"| {packed/dt:,.0f} icons/s | missing={missing}",
+                    flush=True,
                 )
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                batch,
-            )
-            dst.commit()
-            batch.clear()
 
-        if packed % 50000 < 2000 or packed == total_expected:
-            dt = max(0.1, time.perf_counter() - t0)
-            print(
-                f"[PACK] {packed:,}/{total_expected:,} icons ({packed/total_expected*100:.1f}%) "
-                f"| {packed/dt:,.0f} icons/s | missing={missing}",
-                flush=True,
-            )
+    dst.commit()
+    print("[PACK] Recreating indexes...", flush=True)
+    dst.executescript(
+        """
+        CREATE INDEX IF NOT EXISTS idx_r_icons_collection_id ON icons(collection_id);
+        CREATE INDEX IF NOT EXISTS idx_r_icons_collection_slug ON icons(collection_slug);
+        CREATE INDEX IF NOT EXISTS idx_r_icons_license ON icons(license);
+        CREATE INDEX IF NOT EXISTS idx_r_icons_style ON icons(style);
+        """
+    )
 
     src.close()
     stats = finalize_release_db(dst, args.repo, args.tag, new_icons_added=packed)

@@ -1,35 +1,49 @@
-# SVG Icon Library + MCP Server + Local Studio
+---
+title: SVG Icon Library Studio & MCP
+emoji: 🎨
+colorFrom: yellow
+colorTo: red
+sdk: docker
+app_port: 7860
+pinned: false
+---
 
-A **100% free, GitHub Releases-backed** library of **532,494+ SVG icons** across **6,983+ collections**, featuring:
+# SVG Icon Library + Remote HTTPS MCP + Local Studio
 
-1. **Zero-Dependency MCP Server (`mcp_server.py`)** — Auto-downloads & verifies (`SHA-256`) the compressed SQLite + FTS5 database (`icons-library.db.gz`) from GitHub Releases, caches it locally, and lets AI agents search and pull any SVG icon in `<2 ms`.
-2. **Automated Daily Sync (`.github/workflows/daily-sync.yml`)** — Runs daily via GitHub Actions to incrementally scrape newly added icons from `svgviewer.dev`, enrich new collections, repack `icons-library.db.gz`, and update the rolling `latest` GitHub Release automatically.
-3. **SVGViewer Local Studio (`server.py` + `app/`)** — Full 3-pane visual icon browser, CodeMirror 6 editor with inline color pickers, SVGO optimizer, prettifier, Rotate/Flip/Crop/Stroke/Dimensions tools, React & React Native JSX export, PNG/JPEG/WebP/ICO + Favicon ZIP export, and Data URI generator.
+A **100% free, zero-credit-card** icon library with **532,494+ SVG icons** across **6,983+ collections**, powered by **GitHub Releases + GitHub Actions + Hugging Face Spaces**:
+
+1. **Remote HTTPS MCP Server (`/mcp` & `/sse`)** — Connect cloud AI agents (**Muse**, Claude, Antigravity, Cursor, Windsurf) using a clean **HTTPS URL** with zero local code execution risk!
+2. **Zero-Dependency Local Stdio MCP (`mcp_server.py`)** — Pure Python stdlib stdio MCP server that auto-downloads & caches `icons-library.db.gz` from GitHub Releases for `<2 ms` offline search.
+3. **Automated Daily Sync (`.github/workflows/daily-sync.yml`)** — Incrementally scrapes new icons daily (`03:00 UTC`) and updates the rolling `latest` GitHub Release automatically.
+4. **Live SVGViewer Studio UI (`/`)** — Full 3-pane visual icon browser, CodeMirror 6 editor with inline color pickers, SVGO optimizer, prettifier, Rotate/Flip/Crop/Stroke/Dimensions tools, React & React Native JSX export, PNG/JPEG/WebP/ICO + Favicon ZIP export, and Data URI generator.
 
 ---
 
-## Architecture (Option A — 100% Free on GitHub)
+## 1. Deploy Free Remote HTTPS MCP on Hugging Face Spaces (No Credit Card!)
 
-```text
-GitHub Actions (Daily Cron 03:00 UTC)
-   │  Incremental scrape (new icons only, ~15-30s)
-   ▼
-GitHub Releases ("latest")
-   ├── icons-library.db.gz      (~350-450 MB self-contained SQLite + FTS5 + zlib SVGs)
-   └── release-manifest.json    (version, icon count, SHA-256, download URL)
-   │
-   ▼  Auto-downloaded & cached once on first launch
-mcp_server.py (Zero external dependencies, Python 3.10+)
-   └── Sub-2ms FTS5 BM25 search & instant SVG retrieval for AI agents
-```
+Hugging Face Spaces provides **2 vCPU, 16 GB RAM, 50 GB disk** completely free for Docker Spaces:
+
+1. Create a free account at [huggingface.co](https://huggingface.co) and click **New Space**.
+2. Choose **Space name** (e.g., `svg-icon-library-mcp`), select **Docker -> Blank**, visibility **Public**, hardware **CPU basic (Free)**.
+3. Push this GitHub repo to your new Hugging Face Space (or add `HF_TOKEN` secret + `HF_SPACE_REPO` variable in GitHub repo settings to auto-sync on every push):
+   ```bash
+   git push --force https://<HF_USERNAME>:<HF_TOKEN>@huggingface.co/spaces/<HF_USERNAME>/svg-icon-library-mcp main:main
+   ```
+4. Once built (~2 minutes), your live endpoints are:
+   - **Streamable HTTP MCP URL (for Muse / Claude / Cursor / Antigravity):**
+     `https://<HF_USERNAME>-svg-icon-library-mcp.hf.space/mcp`
+   - **Legacy SSE MCP URL:**
+     `https://<HF_USERNAME>-svg-icon-library-mcp.hf.space/sse`
+   - **Live SVGViewer Studio Web App:**
+     `https://<HF_USERNAME>-svg-icon-library-mcp.hf.space/`
+   - **Health Check:**
+     `https://<HF_USERNAME>-svg-icon-library-mcp.hf.space/health`
+
+On boot, the container downloads `icons-library.db.gz` directly from GitHub Releases (`latest`), verifies SHA-256, and checks for new daily updates every 6 hours automatically.
 
 ---
 
-## Connect the MCP Server to Your AI Agent
-
-`mcp_server.py` uses **only the Python standard library** — no `pip install` required!
-
-### Antigravity / Claude Desktop / Cursor (`mcp_config.json`)
+## 2. Connect Local Stdio MCP (Windows / macOS / Linux)
 
 ```json
 {
@@ -46,43 +60,13 @@ mcp_server.py (Zero external dependencies, Python 3.10+)
 }
 ```
 
-### Available MCP Tools
+---
+
+## Available MCP Tools
 | Tool | Description |
 |---|---|
 | `search_icons` | BM25 FTS5 full-text search across 532k+ icons (`query`, `style`, `license`, `collection`, `limit`) |
 | `get_icon` | Returns raw SVG markup + metadata by `id`, with optional live `width`, `height`, `color`, or `current_color` overrides |
 | `list_collections` | Search & browse 6,983+ curated icon collections |
 | `get_collection_icons` | List icons from a single collection for consistent UI styling |
-| `library_status` | Show total icons, cache path, build date, and optionally sync newer daily releases (`sync_now: true`) |
-
----
-
-## Run the Visual Studio UI Locally
-
-```powershell
-# 1. Install dependencies & build frontend
-pip install -r requirements.txt
-cd app && npm install && npm run build && cd ..
-
-# 2. Start local studio server
-python server.py --port 3456
-# Open http://127.0.0.1:3456/s/626871/order-in-progress
-```
-
----
-
-## Scraper & Release Packaging Commands
-
-```powershell
-# Full resumable scrape (1..10,652+ pages)
-python scrape_svgviewer.py scrape --concurrency 8 --delay 0.05
-
-# Enrich real collection names (1 request per collection)
-python scrape_svgviewer.py enrich-collections --concurrency 6
-
-# Verify local library integrity
-python scrape_svgviewer.py verify
-
-# Pack local library/ into a self-contained GitHub Release archive
-python release_tools.py pack --repo nehalmahamuddev/svg-icon-library-mcp --tag latest
-```
+| `library_status` | Show total icons, build date, mode, and optionally sync newer daily releases (`sync_now: true`) |

@@ -1,0 +1,16 @@
+.git
+.github
+library
+test_library
+release_artifacts
+release_work
+app/node_modules
+app/dist
+__pycache__
+*.pyc
+*.db
+*.db-wal
+*.db-shm
+*.db.gz
+.DS_Store
+Thumbs.db

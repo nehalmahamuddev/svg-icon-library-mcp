@@ -1,0 +1,31 @@
+name: Sync to Hugging Face Space
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "Dockerfile"
+      - "server.py"
+      - "mcp_server.py"
+      - "requirements.txt"
+      - "scraper/**"
+      - "app/**"
+      - "README.md"
+
+jobs:
+  sync-to-hf:
+    # Only runs if you configure HF_TOKEN and HF_SPACE_REPO in GitHub Repo Secrets/Variables
+    if: vars.HF_SPACE_REPO != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Push repository to Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE_REPO: ${{ vars.HF_SPACE_REPO }}
+        run: |
+          git push --force "https://user:${HF_TOKEN}@huggingface.co/spaces/${HF_SPACE_REPO}" main:main

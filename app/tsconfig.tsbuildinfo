@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/svgo-browser.d.ts","./src/types.ts","./src/components/editorpane.tsx","./src/components/rightpane.tsx","./src/components/sidebar.tsx","./src/components/svgcodeeditor.tsx","./src/utils/svgconverters.ts","./src/utils/svgoptimizer.ts","./src/utils/svgtransforms.ts"],"version":"5.9.3"}

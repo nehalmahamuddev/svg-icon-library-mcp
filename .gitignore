@@ -1,0 +1,27 @@
+# Local scraped icon library & release artifacts (hosted via GitHub Releases, never Git commits!)
+library/
+test_library/
+release_artifacts/
+release_work/
+*.db
+*.db-wal
+*.db-shm
+*.db.gz
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Frontend
+app/node_modules/
+app/dist/
+.vite/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

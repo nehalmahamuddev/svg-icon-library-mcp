@@ -1,0 +1,108 @@
+name: Daily Icon Library Sync & Release
+
+on:
+  schedule:
+    # Runs daily at 03:00 UTC (09:00 AM Bangladesh Time)
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      max_pages:
+        description: "Max directory pages to check for new icons"
+        required: false
+        default: "40"
+        type: string
+      force_repack:
+        description: "Force repack & republish release even if 0 new icons found"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-icon-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-and-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install scraper dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download current latest release DB archive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p release_work
+          if gh release view latest >/dev/null 2>&1; then
+            echo "Downloading icons-library.db.gz from 'latest' release..."
+            gh release download latest \
+              --pattern "icons-library.db.gz" \
+              --dir release_work \
+              --clobber
+            echo "has_existing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No 'latest' release found yet — will initialize fresh DB."
+            echo "has_existing=false" >> "$GITHUB_OUTPUT"
+          fi
+        id: download
+
+      - name: Run incremental daily scrape & sync
+        id: sync
+        run: |
+          ARGS="--work-dir release_work --out-dir release_artifacts --repo ${{ github.repository }} --tag latest --max-pages ${{ inputs.max_pages || '40' }} --github-output $GITHUB_OUTPUT"
+          if [ "${{ steps.download.outputs.has_existing }}" = "true" ]; then
+            ARGS="$ARGS --input-gz release_work/icons-library.db.gz"
+          fi
+          if [ "${{ inputs.force_repack }}" = "true" ]; then
+            ARGS="$ARGS --force-repack"
+          fi
+          python release_tools.py sync $ARGS
+
+      - name: Publish updated GitHub Release (rolling 'latest')
+        if: steps.sync.outputs.has_changes == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TODAY=$(date -u +"%Y-%m-%d")
+          TITLE="SVG Icon Library — Latest ($TODAY)"
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest \
+              release_artifacts/icons-library.db.gz \
+              release_artifacts/release-manifest.json \
+              --clobber
+            gh release edit latest \
+              --title "$TITLE" \
+              --notes-file release_artifacts/release-notes.md \
+              --latest
+          else
+            gh release create latest \
+              release_artifacts/icons-library.db.gz \
+              release_artifacts/release-manifest.json \
+              --title "$TITLE" \
+              --notes-file release_artifacts/release-notes.md \
+              --latest
+          fi
+
+      - name: Summary
+        run: |
+          echo "### Daily SVG Icon Library Sync" >> "$GITHUB_STEP_SUMMARY"
+          echo "- New icons added: **${{ steps.sync.outputs.new_icons || '0' }}**" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Release updated: **${{ steps.sync.outputs.has_changes || 'false' }}**" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f release_artifacts/release-notes.md ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            cat release_artifacts/release-notes.md >> "$GITHUB_STEP_SUMMARY"
+          fi

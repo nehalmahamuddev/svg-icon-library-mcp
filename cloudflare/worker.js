@@ -17,6 +17,7 @@ let MEM_DIR = null; // { base, data, exp }
 let MEM_COLLECTIONS = null; // { ver, value }
 const MEM_SHARDS = new Map(); // `${ver}:${key}` -> parsed JSON
 const MEM_ASSETS = new Map(); // `studio:${filename}` -> Uint8Array
+const MEM_RESOLVED_URLS = new Map(); // `${base}/${asset}` -> { url, exp }
 
 function setBoundedMap(map, key, value, max = 80) {
   if (map.has(key)) map.delete(key);
@@ -197,6 +198,30 @@ function releaseBase(env) {
   return `https://github.com/${repo}/releases/download/${tag}`;
 }
 
+async function resolveReleaseAssetUrl(base, assetName) {
+  const key = `${base}/${assetName}`;
+  const now = Date.now();
+  const cached = MEM_RESOLVED_URLS.get(key);
+  if (cached && cached.exp > now) {
+    return cached.url;
+  }
+  try {
+    const resp = await fetch(key, {
+      method: "HEAD",
+      headers: { "User-Agent": "svg-icon-library-cf-worker/2.5" },
+      redirect: "manual",
+    });
+    const loc = resp.headers.get("location");
+    if (resp.status >= 300 && resp.status < 400 && loc) {
+      MEM_RESOLVED_URLS.set(key, { url: loc, exp: now + 300_000 });
+      return loc;
+    }
+  } catch {
+    // Fall back to direct GitHub Releases URL
+  }
+  return key;
+}
+
 async function cachedFetchBytes(cacheKey, url, headers = {}, ttlSeconds = 3600, bypassCache = false) {
   const cache = caches.default;
   const reqKey = new Request(CACHE_NS + encodeURIComponent(cacheKey));
@@ -331,16 +356,18 @@ async function getShardsBatch(env, dir, keys, budget = { left: 32 }) {
   }
   groups.push({ items: cur, start: gStart, end: gEnd - 1 });
 
-  // Each GitHub Release fetch uses ~2 subrequests (302 redirect + CDN)
-  const maxGroups = Math.max(1, Math.floor((budget.left - 2) / 2));
+  const targetUrl = await resolveReleaseAssetUrl(base, "cf-index.bin");
+
+  // Each direct CDN Range fetch uses 1 subrequest
+  const maxGroups = Math.max(1, budget.left - 2);
   const safeGroups = groups.slice(0, maxGroups);
-  budget.left -= safeGroups.length * 2;
+  budget.left -= safeGroups.length;
 
   await Promise.all(
     safeGroups.map(async (grp) => {
-      const resp = await fetch(`${base}/cf-index.bin`, {
+      const resp = await fetch(targetUrl, {
         headers: {
-          "User-Agent": "svg-icon-library-cf-worker/2.2",
+          "User-Agent": "svg-icon-library-cf-worker/2.5",
           Range: `bytes=${grp.start}-${grp.end}`,
         },
         redirect: "follow",
@@ -442,7 +469,6 @@ async function fetchIconTuplesByIds(env, dir, ids) {
 
 async function fetchSvgsForIcons(env, dir, icons) {
   const base = releaseBase(env);
-  const ver = (dir.bin_sha256 || "v1").slice(0, 12);
   const valid = icons.filter((ic) => ic._len > 0);
   if (valid.length === 0) return new Map();
 
@@ -454,7 +480,7 @@ async function fetchSvgsForIcons(env, dir, icons) {
 
   for (let i = 1; i < sorted.length; i++) {
     const it = sorted[i];
-    if (it._off - gEnd <= 32768 && it._off + it._len - gStart <= 524288) {
+    if (it._off - gEnd <= 262144 && it._off + it._len - gStart <= 1048576) {
       cur.push(it);
       gEnd = Math.max(gEnd, it._off + it._len);
     } else {
@@ -466,15 +492,21 @@ async function fetchSvgsForIcons(env, dir, icons) {
   }
   groups.push({ items: cur, start: gStart, end: gEnd - 1 });
 
+  const svgsUrl = await resolveReleaseAssetUrl(base, "svgs.bin");
   const svgMap = new Map();
   await Promise.all(
-    groups.slice(0, 20).map(async (grp) => {
-      const buf = await cachedFetchBytes(
-        `svg:${ver}:${grp.start}-${grp.end}`,
-        `${base}/svgs.bin`,
-        { Range: `bytes=${grp.start}-${grp.end}` },
-        86400
-      );
+    groups.slice(0, 16).map(async (grp) => {
+      const resp = await fetch(svgsUrl, {
+        headers: {
+          "User-Agent": "svg-icon-library-cf-worker/2.5",
+          Range: `bytes=${grp.start}-${grp.end}`,
+        },
+        redirect: "follow",
+      });
+      if (!resp.ok && resp.status !== 206) {
+        throw new Error(`SVG batch fetch failed (${resp.status})`);
+      }
+      const buf = new Uint8Array(await resp.arrayBuffer());
       await Promise.all(
         grp.items.map(async (it) => {
           const rel = it._off - grp.start;

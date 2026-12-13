@@ -26,14 +26,14 @@ import {
 } from "lucide-react";
 import { navigateTo } from "../router";
 import { BROWSE_LICENSES, TOOL_CARDS, type ToolCardItem } from "./landingData";
+import brandIconUrl from "../../Public/icon.svg?inline";
 
-export const BrandMark: React.FC = () => (
-  <span className="grid size-6 shrink-0 grid-cols-2 gap-[3px] rounded-md p-[2px]">
-    <span className="rounded-[2px] bg-[#d4440f]" />
-    <span className="rounded-[2px] bg-[#f97316]" />
-    <span className="rounded-[2px] bg-[#fb923c]" />
-    <span className="rounded-[2px] bg-[#d4440f]" />
-  </span>
+export const BrandMark: React.FC<{ className?: string }> = ({ className = "size-7" }) => (
+  <img
+    src={brandIconUrl}
+    alt="SVG Icon Library"
+    className={`${className} shrink-0 object-contain`}
+  />
 );
 
 export function renderToolIcon(key: ToolCardItem["iconKey"]): React.ReactNode {

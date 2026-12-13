@@ -15,6 +15,7 @@ import {
 import { fetchCollectionById, fetchCollections, fetchIcons } from "../api";
 import { navigateTo } from "../router";
 import type { CollectionRecord, IconRecord, LibraryStats } from "../types";
+import { BrandMark } from "./SiteChrome";
 
 interface SidebarProps {
   width: number;
@@ -345,11 +346,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="flex items-center gap-2 text-left hover:opacity-90"
           title="SVGViewer Local Library"
         >
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-orange-500 text-white shadow-xs">
-            <svg viewBox="0 0 24 24" className="size-4" fill="currentColor">
-              <path d="M5 18L12 5l7 13H5z" />
-            </svg>
-          </span>
+          <BrandMark className="size-6" />
           {!compact && (
             <span className="text-sm font-semibold tracking-tight">
               <span className="text-orange-400">SVG</span>Viewer

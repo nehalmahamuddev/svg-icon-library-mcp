@@ -400,11 +400,11 @@ export const SiteHeader: React.FC<SiteHeaderProps> = ({
                   background: "linear-gradient(180deg, #4C7FF0 0%, #1E56D4 100%)",
                   boxShadow: "0px 0.7px 0.2px rgba(255, 255, 255, 0.40) inset",
                 }}
-                className="inline-flex items-center justify-center gap-2 overflow-hidden rounded-[6px] px-4 py-2.5 text-[16px] leading-6 font-semibold text-white transition hover:brightness-110 active:brightness-95"
+                className="inline-flex h-9 items-center justify-center gap-1.5 overflow-hidden rounded-[6px] px-3.5 text-[13px] leading-none font-semibold text-white transition hover:brightness-110 active:brightness-95"
               >
                 <svg
-                  width="20"
-                  height="20"
+                  width="16"
+                  height="16"
                   viewBox="0 0 20 20"
                   fill="none"
                   aria-hidden="true"

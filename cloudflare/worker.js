@@ -5,12 +5,27 @@
  * Zero D1 write limits, zero R2 credit card requirement, zero cold-start DB downloads.
  */
 
-const SERVER_INFO = { name: "svg-icon-library-mcp", version: "2.4.0" };
+const SERVER_INFO = { name: "svg-icon-library-mcp", version: "2.5.0" };
 const PROTOCOL_VERSION = "2025-03-26";
 const DEFAULT_REPO = "nehalmahamuddev/svg-icon-library-mcp";
 const DEFAULT_TAG = "latest";
-const DEFAULT_PUBLIC_ORIGIN = "https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev";
-const CACHE_NS = "https://svg-icon-cache.internal/v3/";
+const DEFAULT_PUBLIC_ORIGIN = "https://icons.arc.bd";
+const CACHE_NS = "https://svg-icon-cache.internal/v4/";
+
+// ── In-Isolate L1 Memory Cache (Zero-Latency Hot Path) ───────────────────────
+let MEM_DIR = null; // { base, data, exp }
+let MEM_COLLECTIONS = null; // { ver, value }
+const MEM_SHARDS = new Map(); // `${ver}:${key}` -> parsed JSON
+const MEM_ASSETS = new Map(); // `studio:${filename}` -> Uint8Array
+
+function setBoundedMap(map, key, value, max = 80) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  if (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
 
 const TOOLS_SPEC = [
   {
@@ -214,6 +229,15 @@ async function cachedFetchBytes(cacheKey, url, headers = {}, ttlSeconds = 3600, 
 
 async function getDirectory(env, bypassCache = false) {
   const base = releaseBase(env);
+  const now = Date.now();
+  if (bypassCache) {
+    MEM_DIR = null;
+    MEM_COLLECTIONS = null;
+    MEM_SHARDS.clear();
+    MEM_ASSETS.clear();
+  } else if (MEM_DIR && MEM_DIR.base === base && MEM_DIR.exp > now) {
+    return MEM_DIR.data;
+  }
   const bytes = await cachedFetchBytes(
     `dir:${base}`,
     `${base}/cf-dir.json`,
@@ -221,7 +245,9 @@ async function getDirectory(env, bypassCache = false) {
     1800,
     bypassCache
   );
-  return JSON.parse(new TextDecoder().decode(bytes));
+  const data = JSON.parse(new TextDecoder().decode(bytes));
+  MEM_DIR = { base, data, exp: now + 300_000 };
+  return data;
 }
 
 async function getShard(env, dir, key) {
@@ -230,14 +256,19 @@ async function getShard(env, dir, key) {
   const [off, len] = entry;
   const base = releaseBase(env);
   const ver = (dir.bin_sha256 || "v1").slice(0, 12);
+  const memKey = `${ver}:${key}`;
+  if (MEM_SHARDS.has(memKey)) {
+    return MEM_SHARDS.get(memKey);
+  }
   const bytes = await cachedFetchBytes(
     `shard:${ver}:${key}`,
     `${base}/cf-index.bin`,
     { Range: `bytes=${off}-${off + len - 1}` },
     86400
   );
-  const jsonText = await inflateZlib(bytes);
-  return JSON.parse(jsonText);
+  const parsed = JSON.parse(await inflateZlib(bytes));
+  setBoundedMap(MEM_SHARDS, memKey, parsed, 80);
+  return parsed;
 }
 
 /**
@@ -346,12 +377,18 @@ async function getShardsBatch(env, dir, keys, budget = { left: 32 }) {
 }
 
 async function getCollectionsMap(env, dir) {
+  const ver = (dir.bin_sha256 || "v1").slice(0, 12);
+  if (MEM_COLLECTIONS && MEM_COLLECTIONS.ver === ver) {
+    return MEM_COLLECTIONS.value;
+  }
   const cols = (await getShard(env, dir, "collections")) || [];
   const map = new Map();
   for (const c of cols) {
     map.set(c[0], { collection_id: c[0], slug: c[1] || null, name: c[2], icon_count: c[3] });
   }
-  return { list: cols, map };
+  const value = { list: cols, map };
+  MEM_COLLECTIONS = { ver, value };
+  return value;
 }
 
 function tupleToIcon(t, colMap, publicOrigin = DEFAULT_PUBLIC_ORIGIN) {
@@ -505,7 +542,17 @@ function applySvgTransforms(svgText, { width, height, currentColor, color }) {
 
 async function searchIcons(
   env,
-  { q = "", style = "", license = "", collection = "", collectionId = null, limit = 48, offset = 0, includeSvg = true }
+  {
+    q = "",
+    style = "",
+    license = "",
+    collection = "",
+    collectionId = null,
+    limit = 48,
+    offset = 0,
+    includeSvg = true,
+    publicOrigin = DEFAULT_PUBLIC_ORIGIN,
+  }
 ) {
   const dir = await getDirectory(env);
   const { map: colMap, list: colList } = await getCollectionsMap(env, dir);
@@ -614,7 +661,7 @@ async function searchIcons(
       pageIds = shardRows.slice(localOff, localOff + safeLimit).map((r) => r[0]);
     }
     const tuples = await fetchIconTuplesByIds(env, dir, pageIds);
-    const icons = tuples.map((t) => tupleToIcon(t, colMap));
+    const icons = tuples.map((t) => tupleToIcon(t, colMap, publicOrigin));
     if (includeSvg && icons.length > 0) {
       const svgMap = await fetchSvgsForIcons(env, dir, icons);
       for (const ic of icons) ic.svg = svgMap.get(ic.id) || "";
@@ -636,7 +683,7 @@ async function searchIcons(
   if (!hasSecondaryFilter) {
     const pageIds = candidateIds.slice(safeOffset, safeOffset + safeLimit);
     const tuples = await fetchIconTuplesByIds(env, dir, pageIds);
-    const icons = tuples.map((t) => tupleToIcon(t, colMap));
+    const icons = tuples.map((t) => tupleToIcon(t, colMap, publicOrigin));
     if (includeSvg && icons.length > 0) {
       const svgMap = await fetchSvgsForIcons(env, dir, icons);
       for (const ic of icons) ic.svg = svgMap.get(ic.id) || "";
@@ -698,7 +745,7 @@ async function searchIcons(
         }
         if (hasStyle && (r[6] || "").toLowerCase() !== sLow) continue;
         if (hasLicense && (r[4] || "").toLowerCase() !== lLow) continue;
-        matchedIcons.push(tupleToIcon(r, colMap));
+        matchedIcons.push(tupleToIcon(r, colMap, publicOrigin));
       }
     }
   }
@@ -718,12 +765,12 @@ async function searchIcons(
   };
 }
 
-async function getIconById(env, id, opts = {}) {
+async function getIconById(env, id, opts = {}, publicOrigin = DEFAULT_PUBLIC_ORIGIN) {
   const dir = await getDirectory(env);
   const { map: colMap } = await getCollectionsMap(env, dir);
   const tuples = await fetchIconTuplesByIds(env, dir, [Number(id)]);
   if (!tuples.length) return null;
-  const icon = tupleToIcon(tuples[0], colMap);
+  const icon = tupleToIcon(tuples[0], colMap, publicOrigin);
   const svgMap = await fetchSvgsForIcons(env, dir, [icon]);
   const rawSvg = svgMap.get(icon.id) || "";
   icon.svg = applySvgTransforms(rawSvg, opts);
@@ -781,7 +828,7 @@ async function listCollections(env, q = "", limit = 40, offset = 0, includeSampl
 
 // ── MCP JSON-RPC 2.0 Dispatcher ───────────────────────────────────────────────
 
-async function dispatchMcp(env, msg) {
+async function dispatchMcp(env, msg, publicOrigin = DEFAULT_PUBLIC_ORIGIN) {
   const method = msg?.method;
   const reqId = msg?.id;
   const params = msg?.params || {};
@@ -819,6 +866,7 @@ async function dispatchMcp(env, msg) {
           limit: Math.min(Math.max(Number(args.limit) || 15, 1), 50),
           offset: 0,
           includeSvg: false,
+          publicOrigin,
         });
         out = {
           query: String(args.query || ""),
@@ -827,12 +875,17 @@ async function dispatchMcp(env, msg) {
           icons: res.icons,
         };
       } else if (name === "get_icon") {
-        const icon = await getIconById(env, Number(args.id), {
-          width: args.width,
-          height: args.height,
-          currentColor: Boolean(args.current_color),
-          color: args.color,
-        });
+        const icon = await getIconById(
+          env,
+          Number(args.id),
+          {
+            width: args.width,
+            height: args.height,
+            currentColor: Boolean(args.current_color),
+            color: args.color,
+          },
+          publicOrigin
+        );
         out = icon || { error: `Icon #${args.id} not found` };
       } else if (name === "list_collections") {
         out = await listCollections(
@@ -855,6 +908,7 @@ async function dispatchMcp(env, msg) {
             limit: Math.min(Math.max(Number(args.limit) || 40, 1), 100),
             offset: Number(args.offset) || 0,
             includeSvg: false,
+            publicOrigin,
           });
           out = { collection: col, offset: res.offset, icons: res.icons };
         }
@@ -903,14 +957,24 @@ async function dispatchMcp(env, msg) {
 
 // ── Static Studio Asset Proxy (Edge Cached) ───────────────────────────────────
 
-async function serveStudioAsset(env, filename, contentType, ttl = 86400) {
-  const base = releaseBase(env);
-  const bytes = await cachedFetchBytes(`studio:${filename}`, `${base}/${filename}`, {}, ttl);
+async function serveStudioAsset(env, filename, contentType, ttl = 86400, immutable = false) {
+  const memKey = `studio:${filename}`;
+  let bytes = MEM_ASSETS.get(memKey);
+  if (!bytes) {
+    const base = releaseBase(env);
+    bytes = await cachedFetchBytes(memKey, `${base}/${filename}`, {}, ttl);
+    if (bytes.byteLength <= 2_000_000) {
+      setBoundedMap(MEM_ASSETS, memKey, bytes, 12);
+    }
+  }
+  const cc = immutable
+    ? `public, max-age=${ttl}, immutable`
+    : `public, max-age=${ttl}, stale-while-revalidate=3600`;
   return new Response(bytes, {
     status: 200,
     headers: corsHeaders({
       "Content-Type": contentType,
-      "Cache-Control": `public, max-age=${ttl}`,
+      "Cache-Control": cc,
     }),
   });
 }
@@ -918,10 +982,11 @@ async function serveStudioAsset(env, filename, contentType, ttl = 86400) {
 // ── Main Worker Fetch Handler ─────────────────────────────────────────────────
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
     const method = request.method.toUpperCase();
+    const publicOrigin = url.origin || DEFAULT_PUBLIC_ORIGIN;
 
     if (method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders() });
@@ -965,16 +1030,16 @@ export default {
           const hdrs = { "Mcp-Session-Id": sid };
 
           if (Array.isArray(payload)) {
-            const results = (await Promise.all(payload.map((m) => dispatchMcp(env, m)))).filter(
-              (r) => r !== null
-            );
+            const results = (
+              await Promise.all(payload.map((m) => dispatchMcp(env, m, publicOrigin)))
+            ).filter((r) => r !== null);
             if (results.length === 0) {
               return new Response(null, { status: 202, headers: corsHeaders(hdrs) });
             }
             return jsonResponse(results, 200, hdrs);
           }
 
-          const result = await dispatchMcp(env, payload);
+          const result = await dispatchMcp(env, payload, publicOrigin);
           if (result === null) {
             return new Response(null, { status: 202, headers: corsHeaders(hdrs) });
           }
@@ -989,17 +1054,42 @@ export default {
         return jsonResponse({ status: "ready", hosting: "cloudflare-workers", ...stats });
       }
 
+      // Edge HTTP Response Cache for cacheable GET endpoints & CDN assets
+      const isCacheableGet =
+        method === "GET" &&
+        path !== "/api/icons/random";
+      const edgeCache = caches.default;
+      const edgeReqKey = isCacheableGet
+        ? new Request(CACHE_NS + "http:" + url.origin + path + url.search)
+        : null;
+      if (edgeReqKey) {
+        const cachedResp = await edgeCache.match(edgeReqKey);
+        if (cachedResp) {
+          return cachedResp;
+        }
+      }
+      const cacheAndReturn = (resp) => {
+        if (edgeReqKey && resp.status === 200) {
+          ctx?.waitUntil?.(edgeCache.put(edgeReqKey, resp.clone()));
+        }
+        return resp;
+      };
+
       // 3. Studio REST API
       if (path === "/api/stats") {
         const dir = await getDirectory(env);
         const stats = await getShard(env, dir, "stats");
-        return jsonResponse(stats, 200, { "Cache-Control": "public, max-age=300" });
+        return cacheAndReturn(
+          jsonResponse(stats, 200, { "Cache-Control": "public, max-age=300, stale-while-revalidate=3600" })
+        );
       }
 
       if (path === "/api/licenses") {
         const dir = await getDirectory(env);
         const licenses = (await getShard(env, dir, "licenses")) || [];
-        return jsonResponse({ licenses }, 200, { "Cache-Control": "public, max-age=3600" });
+        return cacheAndReturn(
+          jsonResponse({ licenses }, 200, { "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400" })
+        );
       }
 
       if (path === "/api/icons") {
@@ -1019,8 +1109,11 @@ export default {
           limit,
           offset,
           includeSvg,
+          publicOrigin,
         });
-        return jsonResponse(res, 200, { "Cache-Control": "public, max-age=120" });
+        return cacheAndReturn(
+          jsonResponse(res, 200, { "Cache-Control": "public, max-age=300, stale-while-revalidate=3600" })
+        );
       }
 
       if (path === "/api/icons/random") {
@@ -1032,21 +1125,23 @@ export default {
         const rows = (await getShard(env, dir, `m/${pickedShard}`)) || [];
         if (!rows.length) return jsonResponse({ error: "No icons" }, 404);
         const picked = rows[randBytes[1] % rows.length];
-        const icon = await getIconById(env, picked[0]);
+        const icon = await getIconById(env, picked[0], {}, publicOrigin);
         return jsonResponse({ icon });
       }
 
       const mSvg = path.match(/^\/api\/icons\/(\d+)\/svg$/);
       if (mSvg) {
-        const icon = await getIconById(env, Number(mSvg[1]));
+        const icon = await getIconById(env, Number(mSvg[1]), {}, publicOrigin);
         if (!icon) return new Response("Icon not found", { status: 404, headers: corsHeaders() });
-        return new Response(icon.svg || "", {
-          status: 200,
-          headers: corsHeaders({
-            "Content-Type": "image/svg+xml; charset=utf-8",
-            "Cache-Control": "public, max-age=86400",
-          }),
-        });
+        return cacheAndReturn(
+          new Response(icon.svg || "", {
+            status: 200,
+            headers: corsHeaders({
+              "Content-Type": "image/svg+xml; charset=utf-8",
+              "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
+            }),
+          })
+        );
       }
 
       const mIcon = path.match(/^\/api\/icons\/(\d+)$/);
@@ -1057,9 +1152,11 @@ export default {
             403
           );
         }
-        const icon = await getIconById(env, Number(mIcon[1]));
+        const icon = await getIconById(env, Number(mIcon[1]), {}, publicOrigin);
         if (!icon) return jsonResponse({ error: "Icon not found" }, 404);
-        return jsonResponse({ icon }, 200, { "Cache-Control": "public, max-age=3600" });
+        return cacheAndReturn(
+          jsonResponse({ icon }, 200, { "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400" })
+        );
       }
 
       if (path === "/api/collections") {
@@ -1067,7 +1164,9 @@ export default {
         const limit = Number(url.searchParams.get("limit") || "40");
         const offset = Number(url.searchParams.get("offset") || "0");
         const res = await listCollections(env, q, limit, offset, true);
-        return jsonResponse(res, 200, { "Cache-Control": "public, max-age=300" });
+        return cacheAndReturn(
+          jsonResponse(res, 200, { "Cache-Control": "public, max-age=300, stale-while-revalidate=3600" })
+        );
       }
 
       const mCol = path.match(/^\/api\/collections\/(\d+)$/);
@@ -1076,7 +1175,11 @@ export default {
         const { map: colMap } = await getCollectionsMap(env, dir);
         const col = colMap.get(Number(mCol[1]));
         if (!col) return jsonResponse({ error: "Collection not found" }, 404);
-        return jsonResponse({ collection: col });
+        return cacheAndReturn(
+          jsonResponse({ collection: col }, 200, {
+            "Cache-Control": "public, max-age=600, stale-while-revalidate=3600",
+          })
+        );
       }
 
       // 4. Built SVGViewer Studio Assets (/assets/*)
@@ -1088,12 +1191,14 @@ export default {
           : fname.endsWith(".js")
             ? "application/javascript; charset=utf-8"
             : "application/octet-stream";
-        return await serveStudioAsset(env, fname, ct, 86400 * 7);
+        return cacheAndReturn(await serveStudioAsset(env, fname, ct, 31536000, true));
       }
 
       // 5. SPA Routes (/, /s/:id/:slug, etc.)
       if (method === "GET") {
-        return await serveStudioAsset(env, "studio-index.html", "text/html; charset=utf-8", 300);
+        return cacheAndReturn(
+          await serveStudioAsset(env, "studio-index.html", "text/html; charset=utf-8", 300, false)
+        );
       }
 
       return jsonResponse({ error: `Not found: ${path}` }, 404);

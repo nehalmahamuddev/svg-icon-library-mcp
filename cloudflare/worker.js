@@ -10,7 +10,7 @@ const PROTOCOL_VERSION = "2025-03-26";
 const DEFAULT_REPO = "nehalmahamuddev/svg-icon-library-mcp";
 const DEFAULT_TAG = "latest";
 const DEFAULT_PUBLIC_ORIGIN = "https://icons.arc.bd";
-const CACHE_NS = "https://svg-icon-cache.internal/v4/";
+const CACHE_NS = "https://svg-icon-cache.internal/v5/";
 
 // ── In-Isolate L1 Memory Cache (Zero-Latency Hot Path) ───────────────────────
 let MEM_DIR = null; // { base, data, exp }
@@ -993,11 +993,11 @@ async function dispatchMcp(env, msg, publicOrigin = DEFAULT_PUBLIC_ORIGIN) {
 
 async function serveStudioAsset(env, filename, contentType, ttl = 86400, immutable = false) {
   const memKey = `studio:${filename}`;
-  let bytes = MEM_ASSETS.get(memKey);
+  let bytes = immutable ? MEM_ASSETS.get(memKey) : null;
   if (!bytes) {
     const base = releaseBase(env);
     bytes = await cachedFetchBytes(memKey, `${base}/${filename}`, {}, ttl);
-    if (bytes.byteLength <= 2_000_000) {
+    if (immutable && bytes.byteLength <= 2_000_000) {
       setBoundedMap(MEM_ASSETS, memKey, bytes, 12);
     }
   }
@@ -1234,7 +1234,7 @@ export default {
       // 5. SPA Routes (/, /s/:id/:slug, etc.)
       if (method === "GET") {
         return cacheAndReturn(
-          await serveStudioAsset(env, "studio-index.html", "text/html; charset=utf-8", 300, false)
+          await serveStudioAsset(env, "studio-index.html", "text/html; charset=utf-8", 60, false)
         );
       }
 

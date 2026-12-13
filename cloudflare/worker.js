@@ -453,10 +453,10 @@ function stripInternal(icon) {
   return pub;
 }
 
-async function fetchIconTuplesByIds(env, dir, ids) {
+async function fetchIconTuplesByIds(env, dir, ids, budget = { left: 32 }) {
   const shardSize = dir.meta_shard_size || 1000;
   const keys = [...new Set(ids.map((id) => `m/${Math.floor(id / shardSize)}`))];
-  const shardMap = await getShardsBatch(env, dir, keys);
+  const shardMap = await getShardsBatch(env, dir, keys, budget);
 
   const byId = new Map();
   for (const rows of shardMap.values()) {
@@ -467,7 +467,7 @@ async function fetchIconTuplesByIds(env, dir, ids) {
   return ids.map((id) => byId.get(id)).filter(Boolean);
 }
 
-async function fetchSvgsForIcons(env, dir, icons) {
+async function fetchSvgsForIcons(env, dir, icons, maxGroups = 16) {
   const base = releaseBase(env);
   const valid = icons.filter((ic) => ic._len > 0);
   if (valid.length === 0) return new Map();
@@ -495,7 +495,7 @@ async function fetchSvgsForIcons(env, dir, icons) {
   const svgsUrl = await resolveReleaseAssetUrl(base, "svgs.bin");
   const svgMap = new Map();
   await Promise.all(
-    groups.slice(0, 16).map(async (grp) => {
+    groups.slice(0, maxGroups).map(async (grp) => {
       const resp = await fetch(svgsUrl, {
         headers: {
           "User-Agent": "svg-icon-library-cf-worker/2.5",
@@ -826,9 +826,10 @@ async function listCollections(env, q = "", limit = 40, offset = 0, includeSampl
   }));
 
   if (includeSampleSvg && page.length > 0) {
+    const budget = { left: 36 };
     const colBuckets = dir.col_buckets || 256;
     const uniqueKeys = [...new Set(page.map((c) => `c/${c.collection_id % colBuckets}`))];
-    const loaded = await getShardsBatch(env, dir, uniqueKeys);
+    const loaded = await getShardsBatch(env, dir, uniqueKeys, budget);
     const sampleIds = [];
     const colToSample = new Map();
     for (const col of page) {
@@ -838,10 +839,11 @@ async function listCollections(env, q = "", limit = 40, offset = 0, includeSampl
         colToSample.set(col.collection_id, ids[0]);
       }
     }
-    if (sampleIds.length > 0) {
-      const tuples = await fetchIconTuplesByIds(env, dir, sampleIds);
+    if (sampleIds.length > 0 && budget.left > 4) {
+      const tuples = await fetchIconTuplesByIds(env, dir, sampleIds, budget);
       const icons = tuples.map((t) => tupleToIcon(t, new Map()));
-      const svgMap = await fetchSvgsForIcons(env, dir, icons);
+      const maxSvgGroups = Math.max(1, Math.min(16, budget.left - 2));
+      const svgMap = budget.left > 3 ? await fetchSvgsForIcons(env, dir, icons, maxSvgGroups) : new Map();
       for (const col of page) {
         const sid = colToSample.get(col.collection_id);
         col.sample_svg = sid ? svgMap.get(sid) || "" : "";
@@ -1195,7 +1197,8 @@ export default {
         const q = url.searchParams.get("q") || "";
         const limit = Number(url.searchParams.get("limit") || "40");
         const offset = Number(url.searchParams.get("offset") || "0");
-        const res = await listCollections(env, q, limit, offset, true);
+        const includeSvg = url.searchParams.get("include_svg") !== "0";
+        const res = await listCollections(env, q, limit, offset, includeSvg);
         return cacheAndReturn(
           jsonResponse(res, 200, { "Cache-Control": "public, max-age=300, stale-while-revalidate=3600" })
         );
@@ -1222,7 +1225,9 @@ export default {
           ? "text/css; charset=utf-8"
           : fname.endsWith(".js")
             ? "application/javascript; charset=utf-8"
-            : "application/octet-stream";
+            : fname.endsWith(".svg")
+              ? "image/svg+xml; charset=utf-8"
+              : "application/octet-stream";
         return cacheAndReturn(await serveStudioAsset(env, fname, ct, 31536000, true));
       }
 

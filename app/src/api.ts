@@ -76,10 +76,12 @@ export async function saveIconToLibrary(
 export async function fetchCollections(
   q = "",
   limit = 40,
-  offset = 0
+  offset = 0,
+  includeSvg = true
 ): Promise<{ collections: CollectionRecord[]; total: number; has_more: boolean }> {
   const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
   if (q) qs.set("q", q);
+  if (!includeSvg) qs.set("include_svg", "0");
   return fetchJson(`${API_BASE}/collections?${qs.toString()}`);
 }
 

@@ -1,241 +1,112 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import {
-  fetchIconById,
-  fetchIcons,
-  fetchLicenses,
-  fetchRandomIcon,
-  fetchStats,
-  saveIconToLibrary,
-} from "./api";
-import { EditorPane } from "./components/EditorPane";
-import { RightPane } from "./components/RightPane";
-import { Sidebar } from "./components/Sidebar";
-import type { IconRecord, LibraryStats, RightTab } from "./types";
+import React, { useEffect, useState } from "react";
+import { CollectionsPage } from "./components/CollectionsPage";
+import { KeywordIconsPage } from "./components/KeywordIconsPage";
+import { LandingPage } from "./components/LandingPage";
+import { McpPage } from "./components/McpPage";
+import { PackDetailPage, PacksDirectoryPage } from "./components/PacksPages";
+import { SearchPage } from "./components/SearchPage";
+import { StudioPage } from "./components/StudioPage";
+import { ToolsPage } from "./components/ToolsPage";
+import { useRouteLocation } from "./router";
 
-function parseIconIdFromPath(): number | null {
-  const m = window.location.pathname.match(/^\/s\/(\d+)/);
-  return m ? Number(m[1]) : null;
-}
-
-function parseTabFromPath(): RightTab {
-  const p = window.location.pathname;
-  if (p.startsWith("/svg-to-react-native-jsx")) return "react-native";
-  if (p.startsWith("/svg-to-react-jsx")) return "react";
-  if (p.startsWith("/svg-to-png")) return "png";
-  if (p.startsWith("/svg-to-data-uri")) return "data-uri";
-  return "preview";
+function isStudioPath(path: string): boolean {
+  if (
+    path === "/" ||
+    path === "/search" ||
+    path === "/pack" ||
+    path.startsWith("/pack/") ||
+    path === "/collections" ||
+    path.startsWith("/collections/") ||
+    path === "/icons" ||
+    path.startsWith("/icons/") ||
+    path === "/mcp-server" ||
+    path === "/tools"
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export const App: React.FC = () => {
-  const [darkMode, setDarkMode] = useState<boolean>(() => {
-    const saved = localStorage.getItem("svgviewer_theme");
+  const location = useRouteLocation();
+  const path = location.pathname.replace(/\/+$/, "") || "/";
+  const inStudio = isStudioPath(path);
+
+  const [landingDark, setLandingDark] = useState<boolean>(() => {
+    const saved = localStorage.getItem("svgviewer_landing_theme");
+    return saved ? saved === "dark" : false;
+  });
+
+  const [studioDark, setStudioDark] = useState<boolean>(() => {
+    const saved = localStorage.getItem("svgviewer_studio_theme_v2");
     return saved ? saved === "dark" : true;
   });
 
-  const [sidebarHidden, setSidebarHidden] = useState(false);
-  const [sidebarWidth, setSidebarWidth] = useState(210);
-  const [editorRatio, setEditorRatio] = useState(0.5); // fraction of remaining width
+  const activeDarkMode = inStudio ? studioDark : landingDark;
 
-  const [activeIcon, setActiveIcon] = useState<IconRecord | null>(null);
-  const [svg, setSvg] = useState<string>("");
-  const [activeTab, setActiveTab] = useState<RightTab>(parseTabFromPath);
-  const [licenses, setLicenses] = useState<{ name: string; count: number }[]>([]);
-  const [stats, setStats] = useState<LibraryStats | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
-
-  const toastTimerRef = useRef<number | null>(null);
-  const workspaceRef = useRef<HTMLDivElement | null>(null);
-
-  const notify = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2400);
-  }, []);
-
-  // Sync theme to <html>
   useEffect(() => {
     const root = document.documentElement;
-    if (darkMode) root.classList.add("dark");
+    if (activeDarkMode) root.classList.add("dark");
     else root.classList.remove("dark");
-    localStorage.setItem("svgviewer_theme", darkMode ? "dark" : "light");
-  }, [darkMode]);
+  }, [activeDarkMode]);
 
-  // Initial load: stats, licenses, and initial icon (URL /s/:id or default 626871)
   useEffect(() => {
-    fetchStats().then(setStats).catch(() => {});
-    fetchLicenses().then(setLicenses).catch(() => {});
+    localStorage.setItem("svgviewer_landing_theme", landingDark ? "dark" : "light");
+  }, [landingDark]);
 
-    const urlId = parseIconIdFromPath();
-    const preferredId = urlId ?? 626871;
+  useEffect(() => {
+    localStorage.setItem("svgviewer_studio_theme_v2", studioDark ? "dark" : "light");
+  }, [studioDark]);
 
-    fetchIconById(preferredId)
-      .then((icon) => {
-        setActiveIcon(icon);
-        setSvg(icon.svg || "");
-      })
-      .catch(() => {
-        fetchIcons({ limit: 1, include_svg: true }).then((res) => {
-          if (res.icons[0]) {
-            setActiveIcon(res.icons[0]);
-            setSvg(res.icons[0].svg || "");
-          }
-        });
-      });
-  }, []);
+  const toggleLandingDark = () => setLandingDark((d) => !d);
+  const toggleStudioDark = () => setStudioDark((d) => !d);
 
-  const handleSelectIcon = useCallback((icon: IconRecord) => {
-    setActiveIcon(icon);
-    if (icon.svg) {
-      setSvg(icon.svg);
-    } else {
-      fetchIconById(icon.id).then((full) => {
-        setActiveIcon(full);
-        setSvg(full.svg || "");
-      });
-    }
-    const nextPath = `/s/${icon.id}/${icon.slug}`;
-    if (window.location.pathname !== nextPath) {
-      window.history.replaceState(null, "", nextPath);
-    }
-    document.title = `${icon.title} — SVGViewer Local Studio`;
-  }, []);
+  if (path === "/") {
+    return <LandingPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
+  }
 
-  const handleRandomIcon = useCallback(() => {
-    fetchRandomIcon()
-      .then((icon) => {
-        handleSelectIcon(icon);
-        notify(`Loaded random icon: ${icon.title}`);
-      })
-      .catch(() => notify("Failed to load random icon"));
-  }, [handleSelectIcon, notify]);
+  if (path === "/search") {
+    return <SearchPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
+  }
 
-  const handleDownloadSvg = useCallback(() => {
-    if (!svg.trim()) return;
-    const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${activeIcon?.slug || "icon"}.svg`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    notify(`Downloaded ${activeIcon?.slug || "icon"}.svg`);
-  }, [svg, activeIcon, notify]);
+  if (path === "/pack") {
+    return <PacksDirectoryPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
+  }
 
-  const handleSaveToLibrary = useCallback(async () => {
-    if (!activeIcon) return;
-    setSaving(true);
-    try {
-      await saveIconToLibrary(activeIcon.id, svg, activeIcon.title);
-      notify(`Saved edits to ${activeIcon.file_path}`);
-    } catch (err) {
-      notify(`Save failed: ${err instanceof Error ? err.message : "error"}`);
-    } finally {
-      setSaving(false);
-    }
-  }, [activeIcon, svg, notify]);
+  if (path.startsWith("/pack/")) {
+    const slug = path.slice("/pack/".length);
+    return (
+      <PackDetailPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} packParam={slug} />
+    );
+  }
 
-  // Drag resizer 1: Sidebar <-> Main workspace
-  const startSidebarResize = (e: React.PointerEvent) => {
-    e.preventDefault();
-    const startX = e.clientX;
-    const startW = sidebarWidth;
-    const onMove = (ev: PointerEvent) => {
-      const next = Math.max(150, Math.min(380, startW + (ev.clientX - startX)));
-      setSidebarWidth(next);
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  };
+  if (path === "/collections") {
+    return <CollectionsPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
+  }
 
-  // Drag resizer 2: Editor <-> Preview
-  const startSplitResize = (e: React.PointerEvent) => {
-    e.preventDefault();
-    const container = workspaceRef.current;
-    if (!container) return;
-    const rect = container.getBoundingClientRect();
-    const onMove = (ev: PointerEvent) => {
-      const rel = (ev.clientX - rect.left) / rect.width;
-      setEditorRatio(Math.max(0.25, Math.min(0.75, rel)));
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  };
+  if (path.startsWith("/collections/")) {
+    const slug = path.slice("/collections/".length);
+    return <CollectionsPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} slug={slug} />;
+  }
 
-  return (
-    <main className="relative flex h-screen w-screen overflow-hidden bg-neutral-50 text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100">
-      {/* Pane 1: Collapsible Resizable Left Sidebar */}
-      {!sidebarHidden && (
-        <>
-          <Sidebar
-            width={sidebarWidth}
-            darkMode={darkMode}
-            onToggleDarkMode={() => setDarkMode((d) => !d)}
-            onHideSidebar={() => setSidebarHidden(true)}
-            activeIcon={activeIcon}
-            onSelectIcon={handleSelectIcon}
-            onRandomIcon={handleRandomIcon}
-            licenses={licenses}
-            stats={stats}
-          />
-          <div
-            onPointerDown={startSidebarResize}
-            title="Drag to resize sidebar"
-            className="w-1 shrink-0 cursor-col-resize bg-transparent transition hover:bg-orange-500/60"
-          />
-        </>
-      )}
+  if (path === "/icons") {
+    return <KeywordIconsPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
+  }
 
-      {/* Panes 2 & 3: Resizable Split Editor & Preview */}
-      <div ref={workspaceRef} className="flex min-w-0 flex-1 overflow-hidden">
-        <div style={{ width: `${editorRatio * 100}%` }} className="flex h-full min-w-0 shrink-0">
-          <EditorPane
-            svg={svg}
-            onChangeSvg={setSvg}
-            activeIcon={activeIcon}
-            sidebarHidden={sidebarHidden}
-            onShowSidebar={() => setSidebarHidden(false)}
-            onDownloadSvg={handleDownloadSvg}
-            onSaveToLibrary={handleSaveToLibrary}
-            savingToLibrary={saving}
-            onNotify={notify}
-          />
-        </div>
+  if (path.startsWith("/icons/")) {
+    const keyword = path.slice("/icons/".length);
+    return (
+      <KeywordIconsPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} keyword={keyword} />
+    );
+  }
 
-        <div
-          onPointerDown={startSplitResize}
-          title="Drag to resize editor and preview"
-          className="w-1.5 shrink-0 cursor-col-resize border-l border-neutral-200 bg-neutral-200/40 transition hover:bg-orange-500/60 dark:border-neutral-700 dark:bg-neutral-800"
-        />
+  if (path === "/mcp-server") {
+    return <McpPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
+  }
 
-        <div className="flex h-full min-w-0 flex-1">
-          <RightPane
-            svg={svg}
-            activeIcon={activeIcon}
-            activeTab={activeTab}
-            onChangeTab={setActiveTab}
-            onDownloadSvg={handleDownloadSvg}
-            onNotify={notify}
-          />
-        </div>
-      </div>
+  if (path === "/tools") {
+    return <ToolsPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
+  }
 
-      {/* Subtle Toast Notification */}
-      {toast && (
-        <div className="pointer-events-none fixed bottom-16 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-neutral-700 bg-neutral-900/95 px-4 py-2 text-xs font-medium text-neutral-100 shadow-2xl">
-          {toast}
-        </div>
-      )}
-    </main>
-  );
+  return <StudioPage darkMode={studioDark} onToggleDarkMode={toggleStudioDark} />;
 };

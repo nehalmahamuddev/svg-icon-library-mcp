@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   FolderOpen,
+  Home,
   Moon,
   MoreVertical,
   PanelLeftClose,
@@ -11,7 +12,8 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { fetchCollections, fetchIcons } from "../api";
+import { fetchCollectionById, fetchCollections, fetchIcons } from "../api";
+import { navigateTo } from "../router";
 import type { CollectionRecord, IconRecord, LibraryStats } from "../types";
 
 interface SidebarProps {
@@ -34,6 +36,55 @@ const STYLE_OPTIONS = [
   { value: "multicolor", label: "Multicolor" },
 ];
 
+const STOP_WORDS = new Set([
+  "icon",
+  "icons",
+  "svg",
+  "outline",
+  "filled",
+  "solid",
+  "line",
+  "duotone",
+  "multicolor",
+  "the",
+  "a",
+  "an",
+  "of",
+  "in",
+  "on",
+  "with",
+  "and",
+  "or",
+  "to",
+  "for",
+]);
+
+function extractSimilarQueries(icon: IconRecord): { primary: string; fallback: string } {
+  const words = (icon.title || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
+
+  const primary = words.slice(0, 2).join(" ") || icon.tags?.[0] || icon.slug.replace(/-/g, " ");
+  const fallback = words[0] || icon.tags?.[0] || "";
+  return { primary: primary.trim(), fallback: fallback.trim() };
+}
+
+function readInitialSidebarParams() {
+  const params = new URLSearchParams(window.location.search);
+  const q = params.get("q")?.trim() || "";
+  const license = params.get("license")?.trim() || "any";
+  const style = params.get("style")?.trim() || "any";
+  const cidRaw = params.get("collection_id");
+  const cid = cidRaw && /^\d+$/.test(cidRaw) ? Number(cidRaw) : null;
+  const cname = params.get("collection_name")?.trim() || (cid ? `Collection #${cid}` : "");
+  const openCols =
+    params.get("collections") === "1" || window.location.pathname.startsWith("/collections");
+  const startedWithIcon = /^\/s\/\d+/.test(window.location.pathname) && !q && cid == null;
+  return { q, license, style, cid, cname, openCols, startedWithIcon };
+}
+
 export const Sidebar: React.FC<SidebarProps> = ({
   width,
   darkMode,
@@ -45,16 +96,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
   licenses,
   stats,
 }) => {
-  const [query, setQuery] = useState("");
-  const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [license, setLicense] = useState("any");
-  const [styleFilter, setStyleFilter] = useState("any");
-  const [showStyleFilter, setShowStyleFilter] = useState(false);
+  const initialParams = useRef(readInitialSidebarParams()).current;
+  const [query, setQuery] = useState(initialParams.q);
+  const [debouncedQuery, setDebouncedQuery] = useState(initialParams.q);
+  const [license, setLicense] = useState(initialParams.license);
+  const [styleFilter, setStyleFilter] = useState(initialParams.style);
+  const [showStyleFilter, setShowStyleFilter] = useState(initialParams.style !== "any");
 
   const [collectionMode, setCollectionMode] = useState<{
     id: number;
     name: string;
+  } | null>(
+    initialParams.cid != null
+      ? { id: initialParams.cid, name: initialParams.cname }
+      : null
+  );
+  const [similarMode, setSimilarMode] = useState<{
+    title: string;
+    query: string;
+    fallbackQuery: string;
+    collectionId: number | null;
   } | null>(null);
+  const similarInitializedRef = useRef(false);
 
   const [icons, setIcons] = useState<IconRecord[]>([]);
   const [total, setTotal] = useState(0);
@@ -63,12 +126,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [loadingMore, setLoadingMore] = useState(false);
 
   const [menuOpen, setMenuOpen] = useState(false);
-  const [collectionsModalOpen, setCollectionsModalOpen] = useState(false);
+  const [collectionsModalOpen, setCollectionsModalOpen] = useState(initialParams.openCols);
   const [colSearch, setColSearch] = useState("");
   const [colResults, setColResults] = useState<CollectionRecord[]>([]);
   const [colLoading, setColLoading] = useState(false);
 
   const menuRef = useRef<HTMLDivElement | null>(null);
+
+  // Resolve real collection name if navigated via ?collection_id=... without collection_name
+  useEffect(() => {
+    if (initialParams.cid == null || new URLSearchParams(window.location.search).get("collection_name")) {
+      return;
+    }
+    fetchCollectionById(initialParams.cid)
+      .then((col) => {
+        if (col.name) {
+          setCollectionMode({ id: col.collection_id, name: col.name });
+        }
+      })
+      .catch(() => {});
+  }, [initialParams.cid]);
+
+  // Initialize similar-icons mode when opening a specific icon via /s/:id/:slug
+  useEffect(() => {
+    if (!initialParams.startedWithIcon || similarInitializedRef.current || !activeIcon) {
+      return;
+    }
+    similarInitializedRef.current = true;
+    const { primary, fallback } = extractSimilarQueries(activeIcon);
+    if (primary || activeIcon.collection_id) {
+      setSimilarMode({
+        title: activeIcon.title,
+        query: primary,
+        fallbackQuery: fallback,
+        collectionId: activeIcon.collection_id,
+      });
+    }
+  }, [activeIcon, initialParams.startedWithIcon]);
 
   // Debounce search query
   useEffect(() => {
@@ -76,19 +170,78 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return () => clearTimeout(t);
   }, [query]);
 
-  // Load icons whenever filters or collectionMode change
+  // Load icons whenever filters, collectionMode, or similarMode change
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    fetchIcons({
-      q: debouncedQuery || undefined,
-      license: license !== "any" ? license : undefined,
-      style: styleFilter !== "any" ? styleFilter : undefined,
-      collection_id: collectionMode ? collectionMode.id : undefined,
-      limit: 48,
-      offset: 0,
-      include_svg: true,
-    })
+
+    const loadIcons = async () => {
+      const lic = license !== "any" ? license : undefined;
+      const sty = styleFilter !== "any" ? styleFilter : undefined;
+
+      if (debouncedQuery || collectionMode) {
+        return fetchIcons({
+          q: debouncedQuery || undefined,
+          license: lic,
+          style: sty,
+          collection_id: collectionMode ? collectionMode.id : undefined,
+          limit: 48,
+          offset: 0,
+          include_svg: true,
+        });
+      }
+
+      if (similarMode) {
+        if (similarMode.query) {
+          const primaryRes = await fetchIcons({
+            q: similarMode.query,
+            license: lic,
+            style: sty,
+            limit: 48,
+            offset: 0,
+            include_svg: true,
+          });
+          if (primaryRes.icons.length >= 4 || (!similarMode.fallbackQuery && !similarMode.collectionId)) {
+            return primaryRes;
+          }
+        }
+
+        if (similarMode.fallbackQuery && similarMode.fallbackQuery !== similarMode.query) {
+          const fbRes = await fetchIcons({
+            q: similarMode.fallbackQuery,
+            license: lic,
+            style: sty,
+            limit: 48,
+            offset: 0,
+            include_svg: true,
+          });
+          if (fbRes.icons.length >= 4 || !similarMode.collectionId) {
+            return fbRes;
+          }
+        }
+
+        if (similarMode.collectionId != null) {
+          return fetchIcons({
+            collection_id: similarMode.collectionId,
+            license: lic,
+            style: sty,
+            limit: 48,
+            offset: 0,
+            include_svg: true,
+          });
+        }
+      }
+
+      return fetchIcons({
+        license: lic,
+        style: sty,
+        limit: 48,
+        offset: 0,
+        include_svg: true,
+      });
+    };
+
+    loadIcons()
       .then((res) => {
         if (cancelled) return;
         setIcons(res.icons);
@@ -108,7 +261,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [debouncedQuery, license, styleFilter, collectionMode]);
+  }, [debouncedQuery, license, styleFilter, collectionMode, similarMode]);
 
   // Close 3-dot menu on outside click
   useEffect(() => {
@@ -146,8 +299,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (loadingMore || !hasMore) return;
     setLoadingMore(true);
     try {
+      const effectiveQ = debouncedQuery || (similarMode && !collectionMode ? similarMode.query : "");
       const res = await fetchIcons({
-        q: debouncedQuery || undefined,
+        q: effectiveQ || undefined,
         license: license !== "any" ? license : undefined,
         style: styleFilter !== "any" ? styleFilter : undefined,
         collection_id: collectionMode ? collectionMode.id : undefined,
@@ -206,6 +360,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="flex items-center gap-0.5">
           <button
             type="button"
+            onClick={() => navigateTo("/")}
+            aria-label="Back to home"
+            title="Back to Home"
+            className="flex size-7 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-700 dark:hover:text-neutral-100"
+          >
+            <Home className="size-4" />
+          </button>
+          <button
+            type="button"
             onClick={onToggleDarkMode}
             aria-label="Toggle dark mode"
             title={darkMode ? "Light mode" : "Dark mode"}
@@ -232,7 +395,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <input
             type="text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value;
+              setQuery(val);
+              if (val.trim()) setSimilarMode(null);
+            }}
             placeholder={collectionMode ? "Search collection" : "Search SVGs"}
             className="h-9 w-full rounded-md border border-neutral-300 bg-transparent pr-7 pl-8 text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-orange-400 focus:outline-none dark:border-neutral-600 dark:text-neutral-100"
           />
@@ -329,6 +496,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Scrollable Thumbnail Grid */}
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+        {similarMode && !debouncedQuery && !collectionMode && (
+          <div className="mb-2.5 flex items-center justify-between gap-2 rounded-md border border-neutral-200 bg-neutral-100/80 px-2 py-1 text-[11px] dark:border-neutral-700 dark:bg-neutral-700/50">
+            <span className="truncate text-neutral-600 dark:text-neutral-300" title={`Similar to ${similarMode.title}`}>
+              Similar: <strong className="font-medium text-neutral-900 dark:text-white">{similarMode.title}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => setSimilarMode(null)}
+              className="shrink-0 font-medium text-orange-500 hover:underline dark:text-orange-400"
+            >
+              All
+            </button>
+          </div>
+        )}
         {loading ? (
           <div className="flex h-36 items-center justify-center gap-1.5">
             <span className="loading-dot size-2 rounded-full bg-orange-500" />
@@ -394,7 +575,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Footer Bar */}
       <div className="relative flex h-11 shrink-0 items-center justify-between border-t border-neutral-200 px-3 text-xs text-neutral-500 dark:border-neutral-700 dark:text-neutral-400">
         <span className="truncate" title="Total icons indexed in local library">
-          {debouncedQuery || license !== "any" || styleFilter !== "any" || collectionMode
+          {debouncedQuery || license !== "any" || styleFilter !== "any" || collectionMode || similarMode
             ? `${total.toLocaleString()} results`
             : stats
               ? `${stats.total_icons.toLocaleString()} SVGs`
@@ -446,6 +627,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <SlidersHorizontal className="size-3.5 text-orange-400" />
                 {showStyleFilter ? "Hide style filter" : "Filter by style"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  navigateTo("/");
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-700"
+              >
+                <Home className="size-3.5 text-orange-400" />
+                Back to Home
               </button>
             </div>
           )}

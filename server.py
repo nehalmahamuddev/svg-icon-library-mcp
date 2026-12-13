@@ -1049,14 +1049,44 @@ def create_app() -> web.Application:
         app.router.add_static("/assets", assets_dir)
 
     # SPA routes
-    app.router.add_get("/", handle_spa_fallback)
-    app.router.add_get("/s/{id}", handle_spa_fallback)
-    app.router.add_get("/s/{id}/{slug}", handle_spa_fallback)
-    app.router.add_get("/svg-to-react-jsx", handle_spa_fallback)
-    app.router.add_get("/svg-to-react-native-jsx", handle_spa_fallback)
-    app.router.add_get("/svg-to-png", handle_spa_fallback)
-    app.router.add_get("/svg-to-data-uri", handle_spa_fallback)
-    app.router.add_get("/collections", handle_spa_fallback)
+    for spa_route in (
+        "/",
+        "/studio",
+        "/studio/",
+        "/search",
+        "/search/",
+        "/pack",
+        "/pack/",
+        "/pack/{slug}",
+        "/pack/{slug}/",
+        "/collections",
+        "/collections/",
+        "/collections/{slug}",
+        "/collections/{slug}/",
+        "/icons",
+        "/icons/",
+        "/icons/{keyword}",
+        "/icons/{keyword}/",
+        "/mcp-server",
+        "/mcp-server/",
+        "/tools",
+        "/tools/",
+        "/s/{id}",
+        "/s/{id}/{slug}",
+        "/svg-viewer",
+        "/svg-viewer/",
+        "/svg-optimizer",
+        "/svg-optimizer/",
+        "/svg-to-component",
+        "/svg-to-component/",
+        "/svg-to-base64",
+        "/svg-to-base64/",
+        "/svg-to-react-jsx",
+        "/svg-to-react-native-jsx",
+        "/svg-to-png",
+        "/svg-to-data-uri",
+    ):
+        app.router.add_get(spa_route, handle_spa_fallback)
 
     async def on_startup(a: web.Application) -> None:
         a["bg_task"] = asyncio.create_task(_background_boot_and_sync(a))

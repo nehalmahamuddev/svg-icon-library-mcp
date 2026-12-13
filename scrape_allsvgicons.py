@@ -530,8 +530,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
     db = CatalogDB(db_path)
     try:
         cols = db.conn.execute(
-            "SELECT COUNT(*) FROM collections WHERE collection_id >= ? AND icon_count > 0",
-            (COLLECTION_ID_BASE,),
+            "SELECT COUNT(DISTINCT collection_id) FROM icons WHERE id >= ?",
+            (ICON_ID_BASE,),
         ).fetchone()[0]
         icons = db.conn.execute(
             "SELECT COUNT(*) FROM icons WHERE id >= ?", (ICON_ID_BASE,)

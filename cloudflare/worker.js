@@ -5,12 +5,12 @@
  * Zero D1 write limits, zero R2 credit card requirement, zero cold-start DB downloads.
  */
 
-const SERVER_INFO = { name: "svg-icon-library-mcp", version: "2.3.0" };
+const SERVER_INFO = { name: "svg-icon-library-mcp", version: "2.4.0" };
 const PROTOCOL_VERSION = "2025-03-26";
 const DEFAULT_REPO = "nehalmahamuddev/svg-icon-library-mcp";
 const DEFAULT_TAG = "latest";
 const DEFAULT_PUBLIC_ORIGIN = "https://svg-icon-library-mcp.sheikhshariarnehal.workers.dev";
-const CACHE_NS = "https://svg-icon-cache.internal/v2/";
+const CACHE_NS = "https://svg-icon-cache.internal/v3/";
 
 const TOOLS_SPEC = [
   {
@@ -1093,7 +1093,7 @@ export default {
 
       // 5. SPA Routes (/, /s/:id/:slug, etc.)
       if (method === "GET") {
-        return await serveStudioAsset(env, "studio-index.html", "text/html; charset=utf-8", 3600);
+        return await serveStudioAsset(env, "studio-index.html", "text/html; charset=utf-8", 300);
       }
 
       return jsonResponse({ error: `Not found: ${path}` }, 404);

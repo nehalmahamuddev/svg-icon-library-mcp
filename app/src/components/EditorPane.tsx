@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -26,7 +26,7 @@ import {
   createDefaultOptimizeOptions,
   createDefaultPrettifyOptions,
   prettifySvg,
-  runSvgoOptimize,
+  runSvgoOptimizeAsync,
 } from "../utils/svgOptimizer";
 import {
   applySvgStroke,
@@ -83,22 +83,43 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const info = useMemo(() => inspectSvg(svg), [svg]);
+  const deferredSvg = useDeferredValue(svg);
+  const info = useMemo(() => inspectSvg(deferredSvg), [deferredSvg]);
   const currentBytes = useMemo(() => byteLength(svg), [svg]);
+  const [estimatedSavingsPct, setEstimatedSavingsPct] = useState(0);
 
-  // Estimate potential SVGO savings for the live green badge (e.g. "-8%")
-  const estimatedSavingsPct = useMemo(() => {
-    if (!svg.trim() || !info.valid) return 0;
-    const opt = runSvgoOptimize(svg, optimizeOpts);
-    const optBytes = byteLength(opt);
-    if (currentBytes <= 0 || optBytes >= currentBytes) return 0;
-    return Math.round(((currentBytes - optBytes) / currentBytes) * 100);
-  }, [svg, info.valid, optimizeOpts, currentBytes]);
+  // Debounced async SVGO savings estimate (never blocks typing or loads SVGO until idle)
+  useEffect(() => {
+    if (!deferredSvg.trim() || !info.valid || currentBytes > 120_000) {
+      setEstimatedSavingsPct(0);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      runSvgoOptimizeAsync(deferredSvg, optimizeOpts)
+        .then((opt) => {
+          if (cancelled) return;
+          const optBytes = byteLength(opt);
+          if (currentBytes <= 0 || optBytes >= currentBytes) {
+            setEstimatedSavingsPct(0);
+          } else {
+            setEstimatedSavingsPct(Math.round(((currentBytes - optBytes) / currentBytes) * 100));
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setEstimatedSavingsPct(0);
+        });
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [deferredSvg, info.valid, optimizeOpts, currentBytes]);
 
   const isAlreadyPrettified = useMemo(() => {
-    if (!svg.trim() || !info.valid) return false;
-    return prettifySvg(svg, prettifyOpts).trim() === svg.trim();
-  }, [svg, info.valid, prettifyOpts]);
+    if (!deferredSvg.trim() || !info.valid) return false;
+    return prettifySvg(deferredSvg, prettifyOpts).trim() === deferredSvg.trim();
+  }, [deferredSvg, info.valid, prettifyOpts]);
 
   // Controlled local inputs for Dimensions & Stroke popovers
   const [dimW, setDimW] = useState<string>(String(info.width));
@@ -145,10 +166,10 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     setOpenPopover((cur) => (cur === id ? null : id));
   };
 
-  const handleOptimize = () => {
+  const handleOptimize = async () => {
     if (!svg.trim()) return;
     const before = byteLength(svg);
-    const optimized = runSvgoOptimize(svg, optimizeOpts);
+    const optimized = await runSvgoOptimizeAsync(svg, optimizeOpts);
     const after = byteLength(optimized);
     onChangeSvg(optimized);
     setLastOptStats({ before, after });

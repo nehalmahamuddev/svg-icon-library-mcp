@@ -1,6 +1,5 @@
-import JSZip from "jszip";
 import type { RasterFormat, ReactOptions } from "../types";
-import { runSvgoOptimize, createDefaultOptimizeOptions } from "./svgOptimizer";
+import { createDefaultOptimizeOptions, runSvgoOptimizeAsync } from "./svgOptimizer";
 import { byteLength, parseSvgDoc } from "./svgTransforms";
 
 // ── React & React Native JSX Conversion ───────────────────────────────────────
@@ -229,8 +228,28 @@ function toUtf8Base64(str: string): string {
   return btoa(binary);
 }
 
+function fastMinifySvg(svgText: string): string {
+  return svgText
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/>\s+</g, "><")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 export function svgToDataUris(svgText: string): DataUriOutputs {
-  const optimized = runSvgoOptimize(svgText, createDefaultOptimizeOptions());
+  const minified = fastMinifySvg(svgText);
+  const minUri = miniEncodeSvg(minified);
+  const b64Uri = `data:image/svg+xml;base64,${toUtf8Base64(svgText)}`;
+  const encUri = `data:image/svg+xml,${encodeURIComponent(svgText)}`;
+  return {
+    minified: { uri: minUri, bytes: byteLength(minUri) },
+    base64: { uri: b64Uri, bytes: byteLength(b64Uri) },
+    encoded: { uri: encUri, bytes: byteLength(encUri) },
+  };
+}
+
+export async function svgToOptimizedDataUris(svgText: string): Promise<DataUriOutputs> {
+  const optimized = await runSvgoOptimizeAsync(svgText, createDefaultOptimizeOptions());
   const minUri = miniEncodeSvg(optimized);
   const b64Uri = `data:image/svg+xml;base64,${toUtf8Base64(svgText)}`;
   const encUri = `data:image/svg+xml,${encodeURIComponent(svgText)}`;
@@ -350,6 +369,7 @@ export async function rasterizeSvg(
 }
 
 export async function generateFaviconZip(svgText: string, name = "icon"): Promise<Blob> {
+  const { default: JSZip } = await import("jszip");
   const zip = new JSZip();
   const sizes: Array<{ file: string; size: number; format: RasterFormat }> = [
     { file: "favicon.ico", size: 32, format: "ico" },

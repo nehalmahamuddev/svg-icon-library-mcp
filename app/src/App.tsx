@@ -1,13 +1,41 @@
-import React, { useEffect, useState } from "react";
-import { CollectionsPage } from "./components/CollectionsPage";
-import { KeywordIconsPage } from "./components/KeywordIconsPage";
-import { LandingPage } from "./components/LandingPage";
-import { McpPage } from "./components/McpPage";
-import { PackDetailPage, PacksDirectoryPage } from "./components/PacksPages";
-import { SearchPage } from "./components/SearchPage";
-import { StudioPage } from "./components/StudioPage";
-import { ToolsPage } from "./components/ToolsPage";
+import React, { Suspense, lazy, useEffect, useState } from "react";
 import { useRouteLocation } from "./router";
+
+const CollectionsPage = lazy(() =>
+  import("./components/CollectionsPage").then((m) => ({ default: m.CollectionsPage }))
+);
+const KeywordIconsPage = lazy(() =>
+  import("./components/KeywordIconsPage").then((m) => ({ default: m.KeywordIconsPage }))
+);
+const LandingPage = lazy(() =>
+  import("./components/LandingPage").then((m) => ({ default: m.LandingPage }))
+);
+const McpPage = lazy(() =>
+  import("./components/McpPage").then((m) => ({ default: m.McpPage }))
+);
+const PacksDirectoryPage = lazy(() =>
+  import("./components/PacksPages").then((m) => ({ default: m.PacksDirectoryPage }))
+);
+const PackDetailPage = lazy(() =>
+  import("./components/PacksPages").then((m) => ({ default: m.PackDetailPage }))
+);
+const SearchPage = lazy(() =>
+  import("./components/SearchPage").then((m) => ({ default: m.SearchPage }))
+);
+const StudioPage = lazy(() =>
+  import("./components/StudioPage").then((m) => ({ default: m.StudioPage }))
+);
+const ToolsPage = lazy(() =>
+  import("./components/ToolsPage").then((m) => ({ default: m.ToolsPage }))
+);
+
+const RouteFallback: React.FC = () => (
+  <div className="flex min-h-screen items-center justify-center gap-2 bg-[#fafafa] dark:bg-neutral-950">
+    <span className="loading-dot size-2 rounded-full bg-[#d4440f]" />
+    <span className="loading-dot size-2 rounded-full bg-[#d4440f]" />
+    <span className="loading-dot size-2 rounded-full bg-[#d4440f]" />
+  </div>
+);
 
 function isStudioPath(path: string): boolean {
   if (
@@ -61,52 +89,38 @@ export const App: React.FC = () => {
   const toggleLandingDark = () => setLandingDark((d) => !d);
   const toggleStudioDark = () => setStudioDark((d) => !d);
 
+  let page: React.ReactNode;
+
   if (path === "/") {
-    return <LandingPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
-  }
-
-  if (path === "/search") {
-    return <SearchPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
-  }
-
-  if (path === "/pack") {
-    return <PacksDirectoryPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
-  }
-
-  if (path.startsWith("/pack/")) {
+    page = <LandingPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
+  } else if (path === "/search") {
+    page = <SearchPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
+  } else if (path === "/pack") {
+    page = <PacksDirectoryPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
+  } else if (path.startsWith("/pack/")) {
     const slug = path.slice("/pack/".length);
-    return (
+    page = (
       <PackDetailPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} packParam={slug} />
     );
-  }
-
-  if (path === "/collections") {
-    return <CollectionsPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
-  }
-
-  if (path.startsWith("/collections/")) {
+  } else if (path === "/collections") {
+    page = <CollectionsPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
+  } else if (path.startsWith("/collections/")) {
     const slug = path.slice("/collections/".length);
-    return <CollectionsPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} slug={slug} />;
-  }
-
-  if (path === "/icons") {
-    return <KeywordIconsPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
-  }
-
-  if (path.startsWith("/icons/")) {
+    page = <CollectionsPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} slug={slug} />;
+  } else if (path === "/icons") {
+    page = <KeywordIconsPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
+  } else if (path.startsWith("/icons/")) {
     const keyword = path.slice("/icons/".length);
-    return (
+    page = (
       <KeywordIconsPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} keyword={keyword} />
     );
+  } else if (path === "/mcp-server") {
+    page = <McpPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
+  } else if (path === "/tools") {
+    page = <ToolsPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
+  } else {
+    page = <StudioPage darkMode={studioDark} onToggleDarkMode={toggleStudioDark} />;
   }
 
-  if (path === "/mcp-server") {
-    return <McpPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
-  }
-
-  if (path === "/tools") {
-    return <ToolsPage darkMode={landingDark} onToggleDarkMode={toggleLandingDark} />;
-  }
-
-  return <StudioPage darkMode={studioDark} onToggleDarkMode={toggleStudioDark} />;
+  return <Suspense fallback={<RouteFallback />}>{page}</Suspense>;
 };

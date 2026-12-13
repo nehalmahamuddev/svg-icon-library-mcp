@@ -1,5 +1,14 @@
-import { optimize } from "svgo/dist/svgo.browser.js";
 import type { OptimizeOptions, PrettifyOptions } from "../types";
+
+type SvgoModule = typeof import("svgo/dist/svgo.browser.js");
+let svgoPromise: Promise<SvgoModule> | null = null;
+
+function loadSvgo(): Promise<SvgoModule> {
+  if (!svgoPromise) {
+    svgoPromise = import("svgo/dist/svgo.browser.js");
+  }
+  return svgoPromise;
+}
 
 export interface SvgoPluginDef {
   id: string;
@@ -67,7 +76,10 @@ export function createDefaultPrettifyOptions(): PrettifyOptions {
   };
 }
 
-export function runSvgoOptimize(svgText: string, options: OptimizeOptions): string {
+export async function runSvgoOptimizeAsync(
+  svgText: string,
+  options: OptimizeOptions
+): Promise<string> {
   const activePlugins: Array<{ name: string; params?: Record<string, unknown> }> = [];
   for (const def of SVGO_PLUGINS) {
     if (options.plugins[def.id]) {
@@ -88,6 +100,7 @@ export function runSvgoOptimize(svgText: string, options: OptimizeOptions): stri
   }
 
   try {
+    const { optimize } = await loadSvgo();
     const result = optimize(svgText, {
       multipass: true,
       floatPrecision: options.floatPrecision,

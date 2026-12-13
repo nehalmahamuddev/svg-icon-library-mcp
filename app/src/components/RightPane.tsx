@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Copy,
@@ -15,6 +15,7 @@ import {
   generateFaviconZip,
   rasterizeSvg,
   svgToDataUris,
+  svgToOptimizedDataUris,
   svgToReactJsx,
   svgToReactNativeJsx,
 } from "../utils/svgConverters";
@@ -59,7 +60,8 @@ export const RightPane: React.FC<RightPaneProps> = ({
   onDownloadSvg,
   onNotify,
 }) => {
-  const info = useMemo(() => inspectSvg(svg), [svg]);
+  const deferredSvg = useDeferredValue(svg);
+  const info = useMemo(() => inspectSvg(deferredSvg), [deferredSvg]);
   const baseName = activeIcon?.slug || "icon";
 
   // ── Preview State ───────────────────────────────────────────────────────────
@@ -132,10 +134,10 @@ export const RightPane: React.FC<RightPaneProps> = ({
   });
 
   const reactCode = useMemo(() => {
-    if (activeTab === "react") return svgToReactJsx(svg, reactOpts);
-    if (activeTab === "react-native") return svgToReactNativeJsx(svg, reactOpts);
+    if (activeTab === "react") return svgToReactJsx(deferredSvg, reactOpts);
+    if (activeTab === "react-native") return svgToReactNativeJsx(deferredSvg, reactOpts);
     return "";
-  }, [svg, activeTab, reactOpts]);
+  }, [deferredSvg, activeTab, reactOpts]);
 
   // ── PNG / Raster State ──────────────────────────────────────────────────────
   const [rasterFormat, setRasterFormat] = useState<RasterFormat>("png");
@@ -176,10 +178,33 @@ export const RightPane: React.FC<RightPaneProps> = ({
   }, [activeTab, svg, info.valid, rasterFormat, rasterW, rasterH]);
 
   // ── Data URI Outputs ────────────────────────────────────────────────────────
-  const dataUris = useMemo(() => {
-    if (activeTab !== "data-uri" || !svg.trim()) return null;
-    return svgToDataUris(svg);
-  }, [activeTab, svg]);
+  const fastDataUris = useMemo(() => {
+    if (activeTab !== "data-uri" || !deferredSvg.trim()) return null;
+    return svgToDataUris(deferredSvg);
+  }, [activeTab, deferredSvg]);
+  const [optimizedDataUris, setOptimizedDataUris] = useState<ReturnType<typeof svgToDataUris> | null>(null);
+
+  useEffect(() => {
+    if (activeTab !== "data-uri" || !deferredSvg.trim()) {
+      setOptimizedDataUris(null);
+      return;
+    }
+    setOptimizedDataUris(null);
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void svgToOptimizedDataUris(deferredSvg)
+        .then((res) => {
+          if (!cancelled) setOptimizedDataUris(res);
+        })
+        .catch(() => {});
+    }, 280);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeTab, deferredSvg]);
+
+  const dataUris = optimizedDataUris ?? fastDataUris;
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyText = async (key: string, text: string, label: string) => {

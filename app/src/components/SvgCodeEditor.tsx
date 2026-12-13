@@ -137,6 +137,8 @@ export const SvgCodeEditor: React.FC<SvgCodeEditorProps> = ({
   const wrapCompartmentRef = useRef(new Compartment());
   const onChangeRef = useRef(onChange);
   const onCursorRef = useRef(onCursorChange);
+  const emitTimerRef = useRef<number | null>(null);
+  const lastEmittedRef = useRef<string>(value);
   onChangeRef.current = onChange;
   onCursorRef.current = onCursorChange;
 
@@ -159,7 +161,13 @@ export const SvgCodeEditor: React.FC<SvgCodeEditorProps> = ({
         keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
-            onChangeRef.current(update.state.doc.toString());
+            const nextDoc = update.state.doc.toString();
+            if (emitTimerRef.current) window.clearTimeout(emitTimerRef.current);
+            emitTimerRef.current = window.setTimeout(() => {
+              emitTimerRef.current = null;
+              lastEmittedRef.current = nextDoc;
+              onChangeRef.current(nextDoc);
+            }, 80);
           }
           if (update.selectionSet || update.docChanged) {
             const head = update.state.selection.main.head;
@@ -187,6 +195,10 @@ export const SvgCodeEditor: React.FC<SvgCodeEditorProps> = ({
     }
 
     return () => {
+      if (emitTimerRef.current) {
+        window.clearTimeout(emitTimerRef.current);
+        emitTimerRef.current = null;
+      }
       view.destroy();
       viewRef.current = null;
       if (editorRef) editorRef.current = null;
@@ -198,8 +210,14 @@ export const SvgCodeEditor: React.FC<SvgCodeEditorProps> = ({
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
+    if (value === lastEmittedRef.current) return;
+    if (emitTimerRef.current) {
+      window.clearTimeout(emitTimerRef.current);
+      emitTimerRef.current = null;
+    }
     const current = view.state.doc.toString();
     if (current !== value) {
+      lastEmittedRef.current = value;
       view.dispatch({
         changes: { from: 0, to: current.length, insert: value },
       });

@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  ArrowRight,
   Bot,
   ChevronDown,
   Code2,
@@ -397,10 +396,50 @@ export const SiteHeader: React.FC<SiteHeaderProps> = ({
               <button
                 type="button"
                 onClick={() => navigateTo("/studio")}
-                className="flex h-9 items-center gap-1.5 rounded-md bg-neutral-950 px-3.5 text-xs font-semibold text-white shadow-xs transition hover:bg-neutral-800 dark:bg-white dark:text-neutral-950 dark:hover:bg-neutral-200"
+                style={{
+                  background: "linear-gradient(180deg, #4C7FF0 0%, #1E56D4 100%)",
+                  boxShadow: "0px 0.7px 0.2px rgba(255, 255, 255, 0.40) inset",
+                }}
+                className="inline-flex items-center justify-center gap-2 overflow-hidden rounded-[6px] px-4 py-2.5 text-[16px] leading-6 font-semibold text-white transition hover:brightness-110 active:brightness-95"
               >
-                Open Studio
-                <ArrowRight className="size-3.5" />
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  aria-hidden="true"
+                  className="shrink-0"
+                >
+                  <rect
+                    x="3.4"
+                    y="9.85"
+                    width="13.2"
+                    height="6.75"
+                    stroke="white"
+                    strokeWidth="1.7"
+                  />
+                  <g transform="translate(2.47 5.78) rotate(-13)">
+                    <rect
+                      x="0.85"
+                      y="0.85"
+                      width="12.9"
+                      height="1.55"
+                      stroke="white"
+                      strokeWidth="1.7"
+                    />
+                  </g>
+                  <g transform="translate(5.64 5.05) rotate(-13)">
+                    <rect
+                      x="0.85"
+                      y="0.85"
+                      width="5.95"
+                      height="1.55"
+                      stroke="white"
+                      strokeWidth="1.7"
+                    />
+                  </g>
+                </svg>
+                <span>Open Studio</span>
               </button>
               <button
                 type="button"

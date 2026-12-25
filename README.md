@@ -202,4 +202,10 @@ cd app && npm ci && npm run build && cd ..
 USE_GITHUB_RELEASE=1 python server.py --port 3456
 # Studio UI : http://127.0.0.1:3456/
 # Local MCP : http://127.0.0.1:3456/mcp
+
+---
+
+## Icon Sources & Attribution
+
+- **Its Hover Icons** (`collection_id=100289`, slug `itshover`, 263 icons) — animated React icons from [itshover.com](https://www.itshover.com) / [itshover/itshover](https://github.com/itshover/itshover), licensed under the **Apache License 2.0**. Static initial-state SVGs are extracted into `library/icons/itshover/itshover/` by `scrape_itshover.py` (`python scrape_itshover.py scrape` / `verify`).
 ```

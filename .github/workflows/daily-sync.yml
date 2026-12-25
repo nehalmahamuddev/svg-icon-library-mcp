@@ -92,7 +92,6 @@ jobs:
 
       - name: Publish updated GitHub Release (rolling 'latest')
         if: steps.sync.outputs.has_changes == 'true' || steps.sync_allsvg.outputs.has_changes == 'true'
-        if: steps.sync.outputs.has_changes == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

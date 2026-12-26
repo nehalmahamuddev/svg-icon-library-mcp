@@ -32,6 +32,7 @@ from scraper.config import DEFAULT_HEADERS, DEFAULT_OUTPUT_DIR, sanitize_slug, s
 from scraper.database import CatalogDB, utc_now
 from scraper.storage import export_manifests, write_svg_batch
 from scraper.svg_analyzer import analyze_svg, build_keywords
+from scraper.itshover_animation import animate_svg
 
 console = Console()
 
@@ -220,12 +221,6 @@ def extract_hero_svg(html_text: str) -> str | None:
     return _extract_balanced_svg(html_text, chosen)
 
 
-def _strip_transform_origin(style_value: str) -> str:
-    parts = [p.strip() for p in style_value.split(";") if p.strip()]
-    kept = [p for p in parts if not p.lower().replace(" ", "").startswith("transform-origin:")]
-    return ";".join(kept)
-
-
 def normalize_svg(raw_svg: str) -> str:
     """Normalize SSR-rendered SVG into a clean standalone SVG document."""
     parser = etree.XMLParser(recover=False, remove_blank_text=True, resolve_entities=False)
@@ -245,18 +240,12 @@ def normalize_svg(raw_svg: str) -> str:
             raise ValueError("No <svg> element in extracted markup")
         root = svg_el
 
-    # Clean per-element attributes; remove animation-only classes.
+    # Keep classes, inline styles and transform-origin: they carry authored
+    # animation geometry and animation selectors rely on class names.
     for el in root.iter():
         if not isinstance(el.tag, str):
             continue
         attrib = el.attrib
-        attrib.pop("class", None)
-        if "style" in attrib:
-            new_style = _strip_transform_origin(attrib["style"])
-            if new_style:
-                attrib["style"] = new_style
-            else:
-                del attrib["style"]
         # Drop HTML-only attributes that don't belong in standalone SVG.
         for junk in ("tabindex", "data-slot"):
             attrib.pop(junk, None)
@@ -448,6 +437,7 @@ async def cmd_scrape(args: argparse.Namespace) -> int:
                             return {"slug": slug, "ok": False, "error": "hero svg not found"}
                         try:
                             svg_text = normalize_svg(raw_svg)
+                            svg_text = animate_svg(svg_text, slug)
                         except Exception as exc:
                             return {"slug": slug, "ok": False, "error": f"normalize: {exc}"}
 
@@ -652,6 +642,30 @@ async def cmd_scrape(args: argparse.Namespace) -> int:
 # Verify command
 # ---------------------------------------------------------------------------
 
+
+def _split_css_list(value: str) -> list[str]:
+    """Split a comma-separated CSS value list (keeping commas inside parens)."""
+    parts: list[str] = []
+    depth = 0
+    cur: list[str] = []
+    for ch in value:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            part = "".join(cur).strip()
+            if part:
+                parts.append(part)
+            cur = []
+        else:
+            cur.append(ch)
+    part = "".join(cur).strip()
+    if part:
+        parts.append(part)
+    return parts
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     output_dir: Path = args.output.resolve()
     db_path = output_dir / "catalog.db"
@@ -686,6 +700,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
         styles: dict[str, int] = {}
         total_bytes = 0
+        animated_count = 0
+        smil_count = 0
         seen_slugs: set[str] = set()
         seen_paths: set[str] = set()
         for r in rows:
@@ -724,6 +740,28 @@ def cmd_verify(args: argparse.Namespace) -> int:
                 errors.append(f"unexpected source_url on {r['id']}: {r['source_url']}")
             if not text.lstrip().startswith("<svg"):
                 errors.append(f"file does not start with <svg: {r['file_path']}")
+            if "<script" in text.lower():
+                errors.append(f"unexpected <script> in {r['file_path']}")
+            kf_names = set(re.findall(r"@keyframes\s+([A-Za-z0-9_-]+)\s*\{", text))
+            anim_names: set[str] = set()
+            for style_val in re.findall(r'animation\s*:\s*([^;"]+)', text):
+                for part in _split_css_list(style_val):
+                    toks = part.split()
+                    if toks:
+                        anim_names.add(toks[0])
+            if anim_names:
+                missing_kf = sorted(anim_names - kf_names)
+                if missing_kf:
+                    errors.append(
+                        f"animation references undefined @keyframes {missing_kf[:3]} in {r['file_path']}"
+                    )
+            has_smil = "<animate" in text
+            if not anim_names and not has_smil:
+                errors.append(f"missing embedded animation: {r['file_path']}")
+            else:
+                animated_count += 1
+            if has_smil:
+                smil_count += 1
             styles[metrics.style] = styles.get(metrics.style, 0) + 1
             total_bytes += int(r["byte_size"])
 
@@ -780,6 +818,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         table.add_row("Collection", f"{cid} / {col['slug']}")
         table.add_row("Icon rows", str(len(rows)))
         table.add_row("Files on disk", str(len(disk_files)))
+        table.add_row("Animated SVGs", f"{animated_count}/{len(rows)} (SMIL: {smil_count})")
         table.add_row("Total bytes", f"{total_bytes:,}")
         table.add_row("Styles", json.dumps(styles))
         table.add_row("Errors", str(len(errors)))

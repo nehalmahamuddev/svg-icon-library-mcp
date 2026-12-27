@@ -208,4 +208,5 @@ USE_GITHUB_RELEASE=1 python server.py --port 3456
 ## Icon Sources & Attribution
 
 - **Its Hover Icons** (`collection_id=100289`, slug `itshover`, 263 icons) — animated React icons from [itshover.com](https://www.itshover.com) / [itshover/itshover](https://github.com/itshover/itshover), licensed under the **Apache License 2.0**. Static initial-state SVGs are extracted into `library/icons/itshover/itshover/` by `scrape_itshover.py` (`python scrape_itshover.py scrape` / `verify`).
+- **Iconsax Icons** (95 category collections, slug prefix `iconsax-`, 50,964 icons) — free and pro tiers of rounded/straight variants across 6 styles from [iconsax.io](https://iconsax.io) / [app.iconsax.io](https://app.iconsax.io), scraped via `scrape_iconsax.py` (`python scrape_iconsax.py discover` / `scrape` / `verify`) into `library/icons/iconsax/<category>/`. SVGs are decrypted and normalized to `currentColor`; tier, term (rounded/straight), variant style and category are stored as tags/keywords and collection membership.
 ```

@@ -8,6 +8,8 @@ Architecture discovered on https://app.iconsax.io:
       https://cdn.iconsax.io/icons_parts/icons_part_1.json ... icons_part_10.json
   - 50,964 icon records across 95 categories, 7,260 free + 43,704 pro,
     terms rounded/straight, styles bold/broken/bulk/linear/outline/twotone.
+    50,960 are downloadable; 4 pro/straight/ai CDN objects return HTTP 404
+    and are listed in UPSTREAM_UNAVAILABLE_URLS.
   - Every SVG at https://cdn.iconsax.io<url> is CryptoJS AES-CBC encrypted
     (OpenSSL "Salted__" format, passphrase "123qwe"). Both free and pro tier
     payloads are publicly fetchable through the same client-side path.
